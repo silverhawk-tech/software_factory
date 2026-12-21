@@ -83,23 +83,47 @@ def decide(pins, provider, tier, source, items, models_md=None):
         if fam: sync_current(pins, models_md)
     return fam
 
+def newest_unknown(ids, known):
+    """Ids with no family reference: of a name that ends in a version (claude-fable-5-2), report only the newest one, and none at or below a pinned one."""
+    vkey = lambda m: tuple(int(x) for x in re.split(r"[.-]", re.search(r"(\d+(?:[.-]\d+)*)$", m).group(1)))
+    base = lambda m: re.sub(r"-?\d+(?:[.-]\d+)*$", "", m)
+    top = {}
+    for m in set(ids) | set(known):
+        if re.search(r"-\d+(?:[.-]\d+)*$", m): top[base(m)] = max(top.get(base(m), vkey(m)), vkey(m))
+    return [m for m in ids if not re.search(r"-\d+(?:[.-]\d+)*$", m) or vkey(m) == top[base(m)] and m not in known]
+
+CLAUDE_ROW = re.compile(r"(?m)^\| \[Claude [^\]]+\]\(https://(?:[a-z0-9-]+\.)*claude\.com/docs/en/models/([a-z0-9-]+)/overview\)")
+def claude_ids(md):
+    """Live Claude ids from Anthropic's models page ('All models' table): a row with a model-page link is available, a retired row has none."""
+    sec = re.search(r"(?ms)^## All models\n(.*?)(?=^## |\Z)", md)
+    return sorted({"claude-" + s for s in CLAUDE_ROW.findall(sec.group(1))}) if sec else []
+
 def apply(pins, live, models_md=None, report_dir=None):
     known = ids_in(pins)
     flat = sorted({m for v in live.values() for m in v if m})
     log, new_unref = [], []
     todo = []
+    seen = {}  # family -> newest version already pinned (any effort variant): older or equal ids are not new
+    for k in known:
+        q = parse(pins, k)
+        if q: seen[q[0]] = max(seen.get(q[0], q[2]), q[2])
     for m in flat:
         if m in known: continue
         p = parse(pins, m)
+        if p and (p[2] < seen.get(p[0], ()) or p[2] == seen.get(p[0]) and not re.search(r"-(?:low|medium|high|xhigh)$", m)): continue  # an unpinned effort variant of a pinned version is still reported
         (todo.append((p[0], p[2], m)) if p else new_unref.append(m))
     for fam, ver, m in sorted(todo):  # oldest first so a chain of versions resolves
         _, key, _ = parse(pins, m)
-        refs = sorted((parse(pins, k)[2], k) for k in ids_in(pins) if (parse(pins, k) or (0, 0, 0))[:2] == (fam, key) and parse(pins, k)[2] < ver)
-        if not refs: new_unref.append(m); continue
         f = pins["families"][fam]
+        refs = sorted((parse(pins, k)[2], k) for k in ids_in(pins) if (parse(pins, k) or (0, 0, 0))[:2] == (fam, key) and parse(pins, k)[2] < ver)
+        if not refs and f.get("ask_first"):  # ask-first never lands in `allowed`, so any older member (e.g. an effort variant) is a safe reference
+            refs = sorted((parse(pins, k)[2], k) for k in ids_in(pins) if (parse(pins, k) or (0, 0, 0))[0] == fam and parse(pins, k)[2] < ver)
+        if not refs: new_unref.append(m); continue
         add_like(pins, m, refs[-1][1], f.get("ask_first", False))
-        if f["tier"] == "mid" and any(m in v for v in pins["allowed"].values()): f["current"] = m  # only an allowed variant moves the tier
+        cur = parse(pins, f.get("current", ""))
+        if f["tier"] == "mid" and any(m in v for v in pins["allowed"].values()) and (not cur or cur[:2] == (fam, key)): f["current"] = m  # only an allowed id of the same shape as `current` moves the tier (not an effort variant)
         log.append((fam, f["tier"] if f["tier"] != "mid" or f.get("current") == m else "mid-variant", m, refs[-1][1]))
+    new_unref = newest_unknown(new_unref, known)
     liveset = set(flat)
     for k in ("allowed", "ask_owner_first", "known_not_adopted"):  # retired: not live, newer sibling live
         for old in sorted(ids_in(pins, (k,)) - liveset):
@@ -130,7 +154,9 @@ def apply(pins, live, models_md=None, report_dir=None):
             reports.append(path)
     return log, new_unref, reports
 
-if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "decide":
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "claude-ids":  # stdin: the models page as markdown
+    print("\n".join(claude_ids(sys.stdin.read())))
+elif __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "decide":
     import argparse
     ap = argparse.ArgumentParser(prog="model_policy.py decide"); ap.add_argument("_"); ap.add_argument("pins"); ap.add_argument("--provider", required=True, choices=["agy", "codex", "claude"])
     ap.add_argument("--tier", required=True); ap.add_argument("--source", required=True); ap.add_argument("--models-md"); ap.add_argument("ids", nargs="+")

@@ -186,8 +186,9 @@ def diff_events(last, sessions, pr_of=None, done_sent=None):
         if not s.get('judged') or not s.get('stage'):
             continue
         state = (s['stage'], mark_of(s) == 'Done')
-        previous = last.get(s['id'])
-        last[s['id']] = state
+        key = stage_key(s)
+        previous = last.get(key)
+        last[key] = state
         if previous is None and state[1] and done_sent is not None:
             done_sent.add(done_key(s))  # already Done when first seen (restart): a later flap is not news
         if previous is None or previous == state:
@@ -217,6 +218,11 @@ def diff_events(last, sessions, pr_of=None, done_sent=None):
 def done_key(s):
     # a Feature is its branch in its checkout; a row without them (old mod) is its own session
     return (s['branch'], s.get('featureCwd')) if s.get('branch') else s['id']
+
+
+def stage_key(s):
+    # The stage a row was last at is remembered per Feature of a session: one session writes one row and moves on to its next Feature, which must not read as a stage move
+    return (s['id'], s['branch'], s.get('featureCwd')) if s.get('branch') else s['id']
 
 
 def repo_of(cwd):

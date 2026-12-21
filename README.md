@@ -1,7 +1,7 @@
 # Software Factory
 
 An AI dev workflow for Claude Code, Codex and agy (Gemini): skills, hooks and a delegation layer that take one feature from spec to merged PR, with a different model or provider reviewing the code.
-Current release: <!-- release:start -->v1.1.1<!-- release:end -->. License: MIT.
+Current release: <!-- release:start -->v1.1.2<!-- release:end -->. License: MIT.
 The README has two parts: `## For people` and `## For AI agents`.
 
 ## For people

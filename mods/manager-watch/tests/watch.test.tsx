@@ -12,7 +12,7 @@ const BAND = {
 async function rig($: any, on: any) {
   const clock = mock.clock(on)
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
-  const run = { isRunning: true, fuserExit: 99, fuserErr: '', stats: 0, gate: false, ids: 0, sessionId: 'cli-uuid', sessionRunning: true, sessionState: undefined as string | undefined, sessionActiveAgo: undefined as number | undefined, sessionActiveAt: undefined as number | undefined, ghRows: [] as unknown[], ghHead: 'h1', ghFails: false, ghArgs: '', size: 10, sent: [] as string[], panes: [] as string[], notified: 0, asked: 0, delegateMs: 0, delegateFails: false, mergeFails: false, mergeInterrupted: false, origins: {} as Record<string, string>, judgeCalls: [] as string[][], selfJudgeCalls: [] as string[][], inFlight: 0, maxInFlight: 0, judge: {} as Record<string, unknown>, opened: [] as unknown[], duringJudge: undefined as undefined | (() => Promise<void>), sessions: [] as unknown[], listFails: false, listArgs: [] as unknown[], toasts: [] as string[], archived: [] as string[], archiveError: undefined as string | undefined, archiveThrows: false, writes: [] as { path: string; text: string }[], files: {} as Record<string, string>, configDir: undefined as string | undefined, selfRow: { sessionId: 'local_self', title: 'Me', cwd: '/w/me', state: 'idle' } as Record<string, unknown> | undefined, selfFails: false, writeFails: false, writeMs: 0 }
+  const run = { isRunning: true, fuserExit: 99, fuserErr: '', stats: 0, gate: false, ids: 0, exists: true, sessionId: 'cli-uuid', sessionRunning: true, sessionState: undefined as string | undefined, sessionActiveAgo: undefined as number | undefined, sessionActiveAt: undefined as number | undefined, ghRows: [] as unknown[], ghHead: 'h1', ghFails: false, ghArgs: '', size: 10, sent: [] as string[], panes: [] as string[], notified: 0, asked: 0, delegateMs: 0, delegateFails: false, mergeFails: false, mergeInterrupted: false, origins: {} as Record<string, string>, judgeCalls: [] as string[][], selfJudgeCalls: [] as string[][], inFlight: 0, maxInFlight: 0, judge: {} as Record<string, unknown>, opened: [] as unknown[], duringJudge: undefined as undefined | (() => Promise<void>), sessions: [] as unknown[], listFails: false, listArgs: [] as unknown[], toasts: [] as string[], archived: [] as string[], archiveError: undefined as string | undefined, archiveThrows: false, writes: [] as { path: string; text: string }[], files: {} as Record<string, string>, configDir: undefined as string | undefined, selfRow: { sessionId: 'local_self', title: 'Me', cwd: '/w/me', state: 'idle' } as Record<string, unknown> | undefined, selfFails: false, writeFails: false, writeMs: 0 }
   on('session.info', () => ({ value: { transcriptPath: '', scratchpadDir: '/s/abc/scratchpad' } }))
   on('session.id', () => ({ value: run.sessionId }))
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? '/home/u' : e.name === 'CLAUDE_CONFIG_DIR' ? run.configDir : run.env?.[e.name] }))
@@ -36,7 +36,7 @@ async function rig($: any, on: any) {
 
     return { value: { isSent: true, channel: 'test' } }
   })
-  on('fs.exists', () => ({ value: true }))
+  on('fs.exists', () => ({ value: run.exists }))
   on('fs.stat', () => {
     run.stats += 1
 
@@ -261,6 +261,27 @@ test('a tick does not wipe an item added, or bring back one dropped, while it ra
   expect(label(run).match(/codex finished/g)?.length).toBe(2)
 })
 
+test('"codex finished" waits for the output file to exist, even when no process holds it', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  await watchCodex($)
+  run.exists = false
+  run.isRunning = false
+  await clock.advance(2 * TICK())
+  expect(run.sent.join('\n')).not.toMatch(/codex finished/)
+  run.exists = true
+  await clock.advance(TICK())
+  expect(label(run)).toMatch(/codex finished/)
+})
+
+test('a notice that a session merged or ended says it cannot start the next session', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  run.sessions = [{ sessionId: 'local_a', title: 'Lab', cwd: '/w/base', state: 'idle', startedBy: 'local_self' }]
+  await clock.advance(TICK())
+  run.sessions = [{ sessionId: 'local_a', title: 'Lab', cwd: '/w/base', state: 'idle', prNumber: 30, prState: 'MERGED', startedBy: 'local_self' }]
+  await clock.advance(TICK())
+  expect(run.sent.join('\n')).toMatch(/cannot start a session.*send any message first/)
+})
+
 test('only fuser\'s "no process" answer counts as finished', async ($, on) => {
   const { clock, run } = await rig($, on)
   await watchCodex($)
@@ -281,6 +302,7 @@ test('a sub-session ends by its own state, not by any session event', async ($, 
   run.sessionRunning = false
   await clock.advance(2 * MIN)
   expect(label(run).match(/session session ended/g)?.length).toBe(2)
+  expect(label(run)).toMatch(/cannot start a session.*send any message first/s)
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await band.find({ type: 'Text', text: /nothing running/ })).toBeDefined() // always on: an empty band says so
   await band.unmount()
@@ -851,7 +873,7 @@ test('a session this one started that merges is reported to the manager; finishi
   ]
   await clock.advance(TICK())
   expect(run.sent).toHaveLength(1)
-  expect(run.sent[0]).toMatch(/"Lab" merged PR 30/)
+  expect(run.sent[0]).toMatch(/PR 30 of "Lab" is merged \(this session recorded no merge command of its own for it/)
   expect(run.sent[0]).not.toMatch(/finished|ended|Sub/) // Lab went idle and Sub vanished: no note, the app's own side-session events cover them
   expect(run.sent[0]).not.toMatch(/Elsewhere/)
   await clock.advance(TICK())
@@ -874,7 +896,7 @@ test('a merge is reported only for a session this one started, not an unrelated 
   run.sessions = [open('local_kid', 'local_self', 'MERGED'), open('local_other', 'local_else', 'MERGED'), open('local_loner', undefined, 'MERGED')]
   await clock.advance(TICK())
   expect(run.sent).toHaveLength(1)
-  expect(run.sent[0]).toMatch(/"local_kid" merged PR 1/)
+  expect(run.sent[0]).toMatch(/PR 1 of "local_kid" is merged \(this session recorded no merge command of its own for it/)
   expect(run.sent[0]).not.toMatch(/local_other|local_loner/)
 })
 
@@ -910,7 +932,7 @@ test('the three flags may come in any order, and the repo is case-blind', async 
 test('a PR merged by someone else still sends the merged note', async ($, on) => {
   const sent = await mergeCase($, on, EXACT.replace(' 69 ', ' 70 '))
   expect(sent).toHaveLength(1)
-  expect(sent[0]).toMatch(/"Kid" merged PR 69/)
+  expect(sent[0]).toMatch(/PR 69 of "Kid" is merged \(this session recorded no merge command of its own for it/)
 })
 
 test('the same PR number in another repo still sends its note', async ($, on) => {

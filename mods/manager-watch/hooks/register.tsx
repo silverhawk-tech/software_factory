@@ -56,6 +56,8 @@ const ask = async ($: EngineInterface) =>
   'and decide anything not on the owner\'s list yourself. ' +
   'If this question is on that list, call AskUserQuestion again.'
 
+// The app refuses start_session on a turn a plugin notice began: said once where the next step is usually "start the next session".
+const NO_START = ' A notice cannot start a session (the app refuses it): to start the next one, ask the owner to send any message first.'
 const items = atom({ plugin: 'manager-watch', key: 'items' } as const, [], {
   shape: 'items-3',
 })
@@ -384,7 +386,7 @@ async function tickOnce($: Eng) {
   // By id against the list as it is now: an item added or dropped meanwhile stays so.
   await update($, items, cur => cur.filter(x => !gone.has(x.id)).map(x => patch.get(x.id) ?? x))
   await sleepIfEmpty($)
-  if (out.length) await send($, `manager-watch:\n- ${out.join('\n- ')}`)
+  if (out.length) await send($, `manager-watch:\n- ${out.join('\n- ')}${out.some(o => o.startsWith('session ')) ? `\n${NO_START.trim()}` : ''}`)
 }
 
 
@@ -778,7 +780,7 @@ async function pollSessions($: Eng) {
           const title = x.title ?? x.sessionId
           // Only this session's own children: an unrelated session in the same folder must not post a turn here.
           if (!isFirst && seen && own?.id && x.startedBy === own.id) {
-            if (seen.prState !== 'MERGED' && x.prState === 'MERGED' && !(await isOwnMerge($, x))) notes.push(`"${title}" merged PR ${x.prNumber}`)
+            if (seen.prState !== 'MERGED' && x.prState === 'MERGED' && !(await isOwnMerge($, x))) notes.push(`PR ${x.prNumber} of "${title}" is merged (this session recorded no merge command of its own for it, so its actor is unknown)`)
           }
           lastSeen.set(x.sessionId, { isLive, prState: x.prState, title, cwd: x.cwd ?? '' })
           if (x.isArchived) continue
@@ -800,7 +802,7 @@ async function pollSessions($: Eng) {
         }
         await update($, sessions, () => all)
         await update($, opened, v => v.filter(id => !id.startsWith('session:') || all.some(x => `session:${x.id}` === id)))
-        if (notes.length) await send($, `manager-watch: session ${notes.join('; ')}. Read its result and take the step it unblocks.`)
+        if (notes.length) await send($, `manager-watch: ${notes.join('; ')}. Read its result and take the step it unblocks.${NO_START}`)
         polledOk = true
       }
     }

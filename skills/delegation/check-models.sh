@@ -24,7 +24,11 @@ fi
 agy_ids="$(agy models 2>/dev/null | awk -F'\t' 'NF>=1 && $1 ~ /^[a-z0-9]/ {print $1}')"
 codex_ids="$(ai-delegator models codex --cwd "$PWD" 2>/dev/null | grep -oE '"model": *"[^"]+"' | sed -E 's/.*"([^"]+)"$/\1/')"
 [ -z "$codex_ids" ] && codex_ids="$(python3 -c "import json,os;d=json.load(open(os.path.expanduser('~/.codex/models_cache.json')));print('\n'.join(m.get('slug',m.get('id','')) for m in d.get('models',[])))" 2>/dev/null)"
-LIVE="$(python3 -c 'import json,sys; print(json.dumps({"agy":[x for x in sys.argv[1].split("\n") if x.strip()],"codex":[x for x in sys.argv[2].split("\n") if x.strip()]}))' "$agy_ids" "$codex_ids")"
+# Claude: Anthropic's own models page only (one small fetch, no model tokens, never blogs or news). CLAUDE_MODELS_URL may point to a file:// copy (tests).
+claude_url="https://platform.claude.com/docs/en/models/overview.md"; claude_proto="https"; case "${CLAUDE_MODELS_URL:-}" in file://*) claude_url="$CLAUDE_MODELS_URL"; claude_proto="file";; esac
+claude_ids="$(curl -fsS -m 20 -L --proto "=$claude_proto" --proto-redir '=https' "$claude_url" 2>/dev/null | python3 "$DIR/model_policy.py" claude-ids 2>/dev/null)"
+[ -z "$claude_ids" ] && echo "WARNING: no Claude models read from Anthropic's models page; Claude models were NOT checked this run." >&2
+LIVE="$(python3 -c 'import json,sys; print(json.dumps({k:[x for x in v.split("\n") if x.strip()] for k,v in zip(("agy","codex","claude"),sys.argv[1:4])}))' "$agy_ids" "$codex_ids" "$claude_ids")"
 # Model policy (issue 136): newer versions of known families are added per tier, ids with no family reference only get a report.
 MD=""; [ "$PINS" = "$DIR/pins.json" ] && MD="$DIR/models.md"
 python3 "$DIR/model_policy.py" "$PINS" "$STATE/stamp.json" "$LIVE" "$MD" "$STATE/new-model-reports"

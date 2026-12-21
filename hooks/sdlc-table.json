@@ -624,6 +624,16 @@
    "thresholds": {},
    "variants": [
     {
+     "id": "committing",
+     "when": [
+      "dirty",
+      "staged_only"
+     ],
+     "next": "staged changes on {br} are being committed by the local gate: let it finish, then push once.",
+     "cap": 3,
+     "stage": "gate"
+    },
+    {
      "id": "dirty",
      "when": [
       "dirty"

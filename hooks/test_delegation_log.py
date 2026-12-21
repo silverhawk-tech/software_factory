@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-check for delegation-log with a throwaway state folder. Run: python3 hooks/test_delegation_log.py"""
 import testtmp  # first: a private temp root for this run, removed on exit (hooks/testtmp.py)
-import json, os, subprocess, sys, tempfile
+import json, os, subprocess, sys, tempfile, time
 
 HOOK = os.path.join(os.path.dirname(os.path.abspath(__file__)), "delegation-log.py")
 d = tempfile.mkdtemp()
@@ -16,7 +16,7 @@ def run(payload):
 
 def rows():
     if not os.path.exists(LOG): return []
-    return [json.loads(line) for line in open(LOG) if line.strip()]
+    return [json.loads(line) for line in open(LOG) if line.strip().startswith("{") and line.strip().endswith("}")]
 
 def check(name, got, want):
     global failed
@@ -110,6 +110,24 @@ bash("agy -m gem-y --reasoning low -p='token=sk-PROMPTSECRET2 do' -o /tmp/o2.txt
 c, a = rows()[n0:]
 check("codex CLI receipt", (c["kind"], c["id"], c["provider"], c["model"], c["reasoning"], c["status"], c["out"], c["verdict"], c["duration_seconds"] is not None), ("cli", "toolu_C1", "codex", "gpt-x", "high", "ran", "/tmp/o1.txt", None, True))
 check("agy CLI receipt", (a["provider"], a["model"], a["reasoning"], a["status"], a["out"]), ("agy", "gem-y", "low", "ran", "/tmp/o2.txt"))
+check("CLI receipts keep the folder name", (c["cwd"], a["cwd"]), (os.path.basename(REPO), os.path.basename(REPO)))
+bash("codex exec -m gpt-x go 2>/tmp/err.log", "toolu_E1")
+bash("codex exec -m gpt-x go 2>/tmp/err.log >/tmp/out.txt", "toolu_E2")
+check("a stderr redirect is not the output file", [r["out"] for r in rows()[-2:]], [None, "/tmp/out.txt"])
+n0 += 2
+import importlib.util as _u
+_s = _u.spec_from_file_location("dl", HOOK); _m = _u.module_from_spec(_s); _s.loader.exec_module(_m)
+check("timeout_of: only the delegation's own timeout, per binary, up to --", [_m.timeout_of(x) for x in (
+    "timeout 5s codex -p myprofile login && timeout 25m codex exec -m gpt-x go",
+    "timeout 5s codex login -- exec", "timeout 5s agy chat exec", "timeout 5s codex review exec", "timeout 5s agy -p x", "timeout 5s ai-delegator delegate && timeout 25m codex exec -m gpt-x go")], [1500.0, None, None, None, 5.0, 1500.0])
+check("timeout_of: a redirect or an earlier untimed delegation never lends its timeout", [_m.timeout_of(x) for x in (
+    "timeout 5s ai-delegator delegate </dev/null && timeout 25m codex exec -m gpt-x go",
+    "timeout 5s ai-delegator delegate 2>&1 && timeout 25m codex exec -m gpt-x go",
+    "agy -m g -p x && timeout 5s codex exec -m gpt-x go",
+    "timeout -k 5 24m codex exec -m gpt-x go 2>&1 | tail -3",
+    "timeout 5s ai-delegator delegate >/tmp/log && timeout 25m codex exec -m gpt-x go",
+    "timeout 5s ai-delegator delegate 2>/tmp/err.log && timeout 25m codex exec -m gpt-x go",
+    "timeout 5s ai-delegator delegate --help && timeout 25m codex exec -m gpt-x go")], [1500.0, 1500.0, None, 1440.0, 1500.0, 1500.0, 1500.0])
 check("receipt has a branch", isinstance(c["branch"], str) and bool(c["branch"]) or c["branch"] is None, True)
 check("prompt and output never logged", ("PROMPTSECRET" in open(LOG).read(), "SECRETOUT" in open(LOG).read()), (False, False))
 bash("ls -la && git status", "toolu_L1")
@@ -117,7 +135,7 @@ bash("echo 'codex exec is a phrase'", "toolu_L2")
 ENV["QA_DIR"] = "/tmp/qa-x"
 bash("ai-delegator delegate codex --model gpt-x --out $QA_DIR/o.txt go </dev/null", "toolu_V1")
 bash("ai-delegator delegate codex --model gpt-x --out $NOPE_UNSET/o.txt go </dev/null", "toolu_V2")
-check("receipt out expands a known $VAR, keeps an unknown one", [r["out"] for r in rows()[-2:]], ["/tmp/qa-x/o.txt", "$NOPE_UNSET/o.txt"])
+check("receipt out keeps a $VAR as written, even a known one (the shell may have set it differently)", [r["out"] for r in rows()[-2:]], ["$QA_DIR/o.txt", "$NOPE_UNSET/o.txt"])
 n0 += 2
 check("other Bash logs nothing", len(rows()), n0 + 2)
 bash("codex exec -m gpt-x -o /tmp/o3.txt go", "toolu_C2", post={"interrupted": True})
@@ -163,4 +181,130 @@ got = [r.get("id") for r in rows()[n1:] if r.get("kind") == "cli"]
 check("10 runs reconcile: one receipt each, no orphans", sorted(got), sorted(ids))
 check("MCP call still logged", (rows()[-1]["provider"], rows()[-1].get("kind"), rows()[-1]["verdict"]), ("codex", None, "PASS"))
 check("all stamps consumed", os.listdir(os.path.join(d, "model-guard", "delegation-starts")), [])
+# reconcile: a row that only saw the launch is closed from its output file
+def seed(**kw):
+    row = dict({"time": time.time() - 4000, "kind": "cli", "id": "x", "provider": "codex", "status": "background", "duration_seconds": None,
+                "out": None, "tokens": None, "verdict": None, "limit_seconds": None}, **kw)
+    open(LOG, "a").write(json.dumps(row) + "\n")
+    return row["id"]
+def out_file(name, text, age):
+    f = os.path.join(d, name); open(f, "w").write(text); t = time.time() - age; os.utime(f, (t, t)); return f
+def reconcile(): return subprocess.run([sys.executable, HOOK, "reconcile"], capture_output=True, text=True, env=ENV, timeout=30)
+def by(i): return next(r for r in rows() if r.get("id") == i)
+def ev(t, **x): return json.dumps(dict({"type": t}, **x)) + "\n"
+now = time.time()
+msg = ev("item.completed", item={"type": "agent_message", "text": "all good\nPASS"})
+done = ev("thread.started") + msg + ev("turn.completed", usage={"input_tokens": 100, "output_tokens": 50})
+seed(id="C-ran", out=out_file("c-ran.jsonl", done, 600), time=now - 700)
+seed(id="C-quiet", out=out_file("c-quiet.jsonl", ev("thread.started") + msg, 300), time=now - 700)  # a progress message, no turn.completed: still going
+seed(id="C-plain", out=out_file("c-plain.txt", "findings\nFAIL\n", 5), time=now - 700)  # codex -o writes its file once, at the end
+seed(id="C-empty", out=out_file("c-empty.txt", "", 600), time=now - 700)  # a redirect creates the file at launch
+seed(id="C-empty-dead", out=out_file("c-empty-dead.txt", "", 2000), time=now - 2100)
+seed(id="C-limit", out=out_file("c-limit.jsonl", ev("thread.started"), 1700), time=now - 1900, limit_seconds=1500)  # killed at its limit
+seed(id="C-limit-open", out=out_file("c-limit-open.jsonl", ev("thread.started"), 300), time=now - 900, limit_seconds=1500)  # limit not reached yet
+seed(id="C-fail", out=out_file("c-fail.jsonl", ev("thread.started") + ev("turn.failed", error={"message": "auth"}), 600), time=now - 700, limit_seconds=1500)
+seed(id="C-snippet", out=out_file("c-snippet.txt", 'Found a bug:\n{"type": "error", "message": "bad"}\nFAIL\n', 5), time=now - 700)
+seed(id="C-limit-empty", out=out_file("c-limit-empty.txt", "", 1700), time=now - 1900, limit_seconds=1500)
+big = ev("thread.started") + ev("item.completed", item={"type": "command_execution", "output": "x" * 1200000}) + ev("item.updated")
+seed(id="C-big", out=out_file("c-big.jsonl", big, 300), time=now - 700)  # a live stream over 1 MiB: the first line is outside the tail that is read
+seed(id="C-quote", out=out_file("c-quote.txt", 'review quotes a log:\n{"type": "turn.failed", "error": {"message": "auth"}}\nFAIL\n', 5), time=now - 700)
+seed(id="C-none", out=os.path.join(d, "never-written.txt"), time=now - 4000)
+seed(id="C-young", out=os.path.join(d, "not-yet.txt"), time=now - 60)
+seed(id="C-reused", out=out_file("c-reused.txt", "an older run\nPASS\n", 3000), time=now - 700)  # the file predates this launch
+seed(id="C-agy", provider="agy", out=out_file("c-agy.json", json.dumps({"response": "notes\nFAIL"}), 600), time=now - 700)
+os.symlink(os.path.join(d, "c-plain.txt"), os.path.join(d, "c-link.txt")); seed(id="C-link", out=os.path.join(d, "c-link.txt"), time=now - 700)
+os.mkfifo(os.path.join(d, "c-fifo")); seed(id="C-fifo", out=os.path.join(d, "c-fifo"), time=now - 700)
+seed(id="C-nul", out=os.path.join(d, "x\0y"), time=now - 700)
+open(LOG, "a").write(json.dumps({"time": now, "provider": "codex", "status": "background", "out": os.path.join(d, "c-ran.jsonl")}) + "\n")  # an MCP-style row carrying the same word
+open(LOG, "a").write("not json {\n")
+r = reconcile()
+check("reconcile exits 0 and silent", (r.returncode, r.stdout, r.stderr), (0, "", ""))
+check("ended run is closed with duration, tokens and verdict", (by("C-ran")["status"], abs(by("C-ran")["duration_seconds"] - 100) < 2, by("C-ran")["tokens"], by("C-ran")["verdict"]), ("ran", True, 150, "PASS"))
+check("a quiet run with no turn.completed stays open", (by("C-quiet")["status"], by("C-quiet")["verdict"]), ("background", None))
+check("a -o file is complete when it exists", (by("C-plain")["status"], by("C-plain")["verdict"]), ("ran", "FAIL"))
+check("a redirect file that is still empty stays open", by("C-empty")["status"], "background")
+check("empty and quiet for 30 minutes is crashed", (by("C-empty-dead")["status"], by("C-empty-dead")["verdict"]), ("crashed", None))
+check("no end past the time limit is timed_out with the limit as duration", (by("C-limit")["status"], by("C-limit")["duration_seconds"]), ("timed_out", 1500.0))
+check("before the time limit it stays open", by("C-limit-open")["status"], "background")
+check("a failed turn is crashed, not a clean run", (by("C-fail")["status"], by("C-fail")["verdict"]), ("crashed", None))
+check("a JSON-looking line inside a plain file does not make it a stream", (by("C-snippet")["status"], by("C-snippet")["verdict"]), ("ran", "FAIL"))
+check("an empty file past the limit is crashed, not timed_out", by("C-limit-empty")["status"], "crashed")
+check("a live stream over 1 MiB is not closed as ran", by("C-big")["status"], "background")
+check("a plain file that quotes turn.failed is a clean run", (by("C-quote")["status"], by("C-quote")["verdict"]), ("ran", "FAIL"))
+check("no output an hour later is crashed", by("C-none")["status"], "crashed")
+check("no output yet, young run stays open", by("C-young")["status"], "background")
+check("an older run's file under the same name is not this run's output", (by("C-reused")["status"], by("C-reused")["verdict"]), ("background", None))
+check("agy response gives the verdict", (by("C-agy")["status"], by("C-agy")["verdict"]), ("ran", "FAIL"))
+check("a symlink, a FIFO and a NUL in the path are never read", [by(i)["status"] for i in ("C-link", "C-fifo", "C-nul")], ["background"] * 3)
+check("a row without kind cli is never touched", [json.loads(l) for l in open(LOG) if l.startswith("{") and '"kind"' not in l][-1]["status"], "background")
+check("a garbage line survives", "not json {" in open(LOG).read(), True)
+before = open(LOG).read(); reconcile()
+check("reconcile is idempotent", open(LOG).read(), before)
+check("no temp file is left behind", os.path.exists(LOG + ".tmp"), False)
+# a receipt appended after a rewrite is kept, and the lock file keeps appenders off the replaced file
+bash("codex exec -m gpt-x go &", "toolu_Z1")
+check("append after reconcile lands in the live log", by("toolu_Z1")["status"], "background")
+# the hook closes rows by itself, at most once a minute
+seed(id="C-hook", out=out_file("c-hook.jsonl", done, 600), time=now - 700)
+mark = os.path.join(d, "model-guard", "delegation-reconciled")
+if os.path.exists(mark): os.remove(mark)
+run({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": "ok"})
+check("any matched call through the hook reconciles", by("C-hook")["status"], "ran")
+seed(id="C-hook2", out=out_file("c-hook2.jsonl", done, 600), time=now - 700)
+run({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": "ok"})
+check("but not twice inside a minute", by("C-hook2")["status"], "background")
+os.utime(mark, (now + 9999, now + 9999))  # a clock that went backwards must not stall it
+run({"tool_name": "Bash", "tool_input": {"command": "ls"}, "tool_response": "ok"})
+check("a future marker time does not stall it", by("C-hook2")["status"], "ran")
+# the launch records its time limit
+bash("timeout 25m codex exec -m gpt-x go &", "toolu_L1")
+check("a shell timeout is the limit", by("toolu_L1")["limit_seconds"], 1500)
+subprocess.run([sys.executable, HOOK], input=json.dumps({"tool_name": "Bash", "tool_use_id": "toolu_L2", "cwd": "/x", "tool_input": {"command": "codex exec -m gpt-x go", "run_in_background": True, "timeout": 600000}, "tool_response": "started"}), capture_output=True, text=True, env=ENV)
+check("a Bash timeout is the limit", by("toolu_L2")["limit_seconds"], 600.0)
+def limit(cmd, ms=None, i=[0]):
+    i[0] += 1; tid = "toolu_M%d" % i[0]
+    ti = {"command": cmd, "run_in_background": True}
+    if ms: ti["timeout"] = ms
+    subprocess.run([sys.executable, HOOK], input=json.dumps({"tool_name": "Bash", "tool_use_id": tid, "cwd": "/x", "tool_input": ti, "tool_response": "started"}), capture_output=True, text=True, env=ENV)
+    return by(tid)["limit_seconds"]
+check("the smaller of the two wins (command)", limit("timeout 5m codex exec -m gpt-x go", 1800000), 300)
+check("the smaller of the two wins (Bash)", limit("timeout 20m codex exec -m gpt-x go", 600000), 600.0)
+check("timeout -k takes its own duration", limit("timeout -k 10 25m codex exec -m gpt-x go"), 1500)
+check("timeout in the prompt is not a limit", limit("codex exec -m gpt-x -o /tmp/o.txt 'set timeout 5s on retry' </dev/null"), None)
+check("timeout 0 means no limit and keeps the Bash one", limit("timeout 0 codex exec -m gpt-x go", 600000), 600.0)
+check("a timeout on an earlier command is not the delegate's", limit("timeout 5s sleep 1 && codex exec -m gpt-x go"), None)
+check("the delegate's own timeout wins over an earlier one", limit("timeout 30s git fetch && timeout 25m codex exec -m gpt-x go"), 1500)
+check("echo timeout is not a limit", limit("echo timeout 5s && codex exec -m gpt-x go"), None)
+check("a path that ends in codex does not move the delegate", limit("cd /home/user/codex && timeout 25m codex exec -m gpt-x go"), 1500)
+check("timeout in a heredoc is not a limit", limit("codex exec -m gpt-x go <<EOF\ntimeout 10s\nEOF"), None)
+# review round 3: a relative output path is the call's folder, never the later hook's
+run({"tool_name": "Bash", "tool_use_id": "toolu_R1", "cwd": "/work/repo", "tool_input": {"command": "codex exec -m gpt-x -o review.txt go", "run_in_background": True}, "tool_response": {}})
+check("a relative -o path stays as written (close() skips it)", rows()[-1]["out"], "review.txt")
+run({"tool_name": "Bash", "tool_use_id": "toolu_R2", "cwd": "/work/repo", "tool_input": {"command": "cd /other/repo && codex exec -m gpt-x -o review.txt go", "run_in_background": True}, "tool_response": {}})
+check("after a cd the relative path is left as written", rows()[-1]["out"], "review.txt")
+run({"tool_name": "Bash", "tool_use_id": "toolu_R3", "cwd": "/work/repo", "tool_input": {"command": "codex exec -m gpt-x -o ~ghost/review.txt go", "run_in_background": True}, "tool_response": {}})
+check("an unexpandable ~user path is left as written", rows()[-1]["out"], "~ghost/review.txt")
+import importlib.util
+spec = importlib.util.spec_from_file_location("dl", HOOK); dl = importlib.util.module_from_spec(spec); spec.loader.exec_module(dl)
+old = {"time": time.time() - 4000, "kind": "cli", "id": "old-rel", "provider": "codex", "status": "background", "duration_seconds": None, "out": "review.txt", "tokens": None, "verdict": None, "limit_seconds": None}
+check("an old row with a relative out is skipped, never crashed", dl.close(old, time.time()), None)
+check("an old row with a NUL in out is skipped", dl.close(dict(old, out="/a\0b"), time.time()), None)
+check("an old row with no out at all is still crashed", dl.close(dict(old, out=None), time.time())["status"], "crashed")
+for n, c in (("attached -Csub", "codex exec -Csub -m gpt-x -o review.txt go"), ("combined -iC", "env -iC /other/repo codex exec -m gpt-x -o review.txt go"), ("env -C", "env -C /other/repo codex exec -m gpt-x -o review.txt go"), ("env --chdir", "env --chdir=/other/repo codex exec -m gpt-x -o review.txt go"), ("popd", "popd && codex exec -m gpt-x -o review.txt go"), ("codex -C", "codex exec -C /other/repo -m gpt-x -o review.txt go")):
+    run({"tool_name": "Bash", "tool_use_id": "toolu_D" + n[-2:], "cwd": "/work/repo", "tool_input": {"command": c + " </dev/null", "run_in_background": True}, "tool_response": {}})
+    check("a folder change (%s) leaves the relative path as written" % n, rows()[-1]["out"], "review.txt")
+check("an old row with an unexpanded variable in an absolute out is skipped", dl.close(dict(old, out="/tmp/$SUB/review.txt"), time.time()), None)
+run({"tool_name": "Bash", "tool_use_id": "toolu_BT", "cwd": "/work/repo", "tool_input": {"command": "codex exec -m gpt-x -o \"`pwd`/review.txt\" go </dev/null", "run_in_background": True}, "tool_response": {}})
+check("a backtick substitution in out is left as written", "`" in rows()[-1]["out"] and not rows()[-1]["out"].startswith("/work/repo"), True)
+check("an old row with a backtick in an absolute out is skipped", dl.close(dict(old, out="/tmp/`date`/review.txt"), time.time()), None)
+run({"tool_name": "Bash", "tool_use_id": "toolu_PW", "cwd": "/work/repo", "tool_input": {"command": "cd /other/repo && codex exec -m gpt-x -o \"$PWD/review.txt\" go </dev/null", "run_in_background": True}, "tool_response": {}})
+check("after a cd the hook's own $PWD is not used", rows()[-1]["out"], "$PWD/review.txt")
+check("a timeout on a non-delegation codex command is not the delegate's", limit("timeout 5s codex login status && timeout 25m codex exec -m gpt-x go"), 1500)
+for n, c in (("TMPDIR", 'TMPDIR=/tmp/other codex exec -m gpt-x -o "$TMPDIR/review.txt" go'), ("HOME", "HOME=/tmp/alt codex exec -m gpt-x -o ~/review.txt go"), ("single quote", "codex exec -m gpt-x -o '/tmp/$USER/review.txt' go"), ("quoted -C", 'env "-C" /other/repo codex exec -m gpt-x -o "$PWD/review.txt" go')):
+    run({"tool_name": "Bash", "tool_use_id": "toolu_E" + n[:3], "cwd": "/work/repo", "tool_input": {"command": c + " </dev/null", "run_in_background": True}, "tool_response": {}})
+    o = rows()[-1]["out"]
+    check("a shell-dependent path (%s) is recorded as written, never expanded by the hook's env" % n, ("$" in o or o.startswith("~")) and not o.startswith("/work/repo") and "/tmp/aidlc" not in o, True)
+    check("and its old row is skipped on close (%s)" % n, dl.close(dict(old, out=o), time.time()), None)
+run({"tool_name": "Bash", "tool_use_id": "toolu_T2", "cwd": "/work/repo", "tool_input": {"command": "timeout 25m agy -m gem-y -p='task' -o /tmp/o.txt </dev/null", "run_in_background": True}, "tool_response": {}})
+check("agy -p=... under timeout keeps its limit", rows()[-1]["limit_seconds"], 1500)
 sys.exit(1 if failed else 0)

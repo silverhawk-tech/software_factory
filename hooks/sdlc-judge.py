@@ -319,6 +319,7 @@ class Facts:
         if "_git" not in self.c:
             top = self.top
             _, dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], top) if self.checked else (0, "")
+            staged_only = bool(dirty) and sh(["git", "diff", "--quiet"], top)[0] == 0  # every change is staged: the gate is committing them (its pre-commit run takes minutes), not the story being built
             rc, ahead = sh(["git", "rev-list", "--count", "@{u}..HEAD" if self.checked else "origin/%s..refs/heads/%s" % (self.br, self.br)], top)
             hrc, head = sh(["git", "rev-parse", "HEAD" if self.checked else "refs/heads/%s" % self.br], top)
             if hrc: head = ""  # a registered branch deleted after its merge: its head is the PR's
@@ -332,7 +333,7 @@ class Facts:
             except ValueError: pr, broken = None, True
             if pr and not head: head = pr["headRefOid"]
             if pr and rc: ahead = "0" if head == pr["headRefOid"] else "some"; rc = 0  # no upstream: compare with the PR head
-            self.c["_git"] = dict(dirty=bool(dirty), rc=rc, ahead=ahead, head=head, pr=pr, broken=broken)
+            self.c["_git"] = dict(dirty=bool(dirty), staged_only=staged_only, rc=rc, ahead=ahead, head=head, pr=pr, broken=broken)
         return self.c["_git"]
     def ci(self):
         if "_ci" not in self.c:
@@ -532,6 +533,7 @@ CALC = {
     # branch
     "profile": _profile,
     "dirty": lambda f: f.git()["dirty"],
+    "staged_only": lambda f: f.git()["staged_only"],
     "unpushed": lambda f: f.git()["rc"] == 0 and f.git()["ahead"] != "0",
     "ahead": lambda f: f.git()["ahead"],
     "gh_broken": lambda f: f.git()["broken"],

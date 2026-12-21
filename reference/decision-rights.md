@@ -32,6 +32,17 @@ Who decides what. The global CLAUDE.md, AGENTS.md and GEMINI.md point here (R2).
 
 One batched message: the options, the manager's pick, and what the manager keeps doing meanwhile. Never idle on a question; keep working on what it does not block. Never ask the same question again after the owner changed the work: send the revised result.
 
+### Needs-owner items (a lead's question)
+
+A lead that cannot decide opens one issue per question, labelled as a needs-owner item, so the question waits in the tracker instead of in a chat. Open one only for something on the owner's list above; anything the spec, tickets, repo or these rules answer, the lead decides. Every item has four parts, in this order:
+
+1. The question, in one sentence.
+2. The options, each with its cost.
+3. The lead's pick and why.
+4. What the lead keeps doing meanwhile (an item never stops work it does not block).
+
+The owner answers in a comment. The lead then acts on the answer and closes the item; it never closes one that has no answer, and never opens a second for the same question.
+
 ## Delegates
 
 Gemini, sub-sessions and subagents ask the manager, never the owner.

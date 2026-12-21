@@ -383,47 +383,49 @@ class ServiceTests(unittest.TestCase):
         self.assertIn('gone', last)  # one skipped read must not forget a session
 
     PR = ('ai-dlc', 194, 'https://github.com/o/ai-dlc/pull/194', 'OPEN')
+    K1 = ('f1', 'feat/x', '/w')  # the stage memory of a Feature row: session, branch, checkout
+    K2 = ('f2', 'feat/x', '/w')
 
     def feature_row(self, **kw):
         return dict(self.row, id='f1', title='Fullstack', feature='New-model discovery (#166)', branch='feat/x', featureCwd='/w', **kw)
 
     def test_line_names_repo_feature_issue_and_pr_with_link(self):
-        last = {'f1': ('review', False)}
+        last = {self.K1: ('review', False)}
         events = watch.diff_events(last, [self.feature_row(stage='qa')], lambda s: self.PR)
         self.assertEqual(events, ['ai-dlc · New-model discovery (#166): Review → QA · PR 194\nhttps://github.com/o/ai-dlc/pull/194'])
         self.assertNotIn('Fullstack', events[0])
 
     def test_line_without_a_pr_still_names_the_feature(self):
-        last = {'f1': ('review', False)}
+        last = {self.K1: ('review', False)}
         events = watch.diff_events(last, [self.feature_row(stage='qa')], lambda s: ('ai-dlc', None, None, None))
         self.assertEqual(events, ['ai-dlc · New-model discovery (#166): Review → QA'])
 
     def test_backward_move_gives_its_reason(self):
-        last = {'f1': ('qa', False)}
+        last = {self.K1: ('qa', False)}
         events = watch.diff_events(last, [self.feature_row(stage='gate', next='4 commits are not pushed: run the local gate')], lambda s: self.PR)
         self.assertIn('back from QA to Gate — 4 commits are not pushed: run the local gate', events[0])
-        last = {'f1': ('qa', False)}
+        last = {self.K1: ('qa', False)}
         self.assertIn('no reason given', watch.diff_events(last, [self.feature_row(stage='gate', next=None)])[0])
 
     def test_done_is_sent_once_per_feature(self):
         sent, last = set(), {}
-        for ident in ('f1', 'f2'):  # two sessions of one Feature, each reaching Done, and one flapping back and forth
-            last[ident] = ('qa', False)
+        for key in (self.K1, self.K2):  # two sessions of one Feature, each reaching Done, and one flapping back and forth
+            last[key] = ('qa', False)
         rows = [dict(self.feature_row(stage='merge', mark='Done'), id=i) for i in ('f1', 'f2')]
         events = watch.diff_events(last, rows, lambda s: self.PR, sent)
         self.assertEqual(len(events), 1)
         self.assertIn('done · PR 194', events[0])
-        last['f1'] = ('qa', False)
+        last[self.K1] = ('qa', False)
         self.assertEqual(watch.diff_events(last, [dict(rows[0])], lambda s: self.PR, sent), [])
 
     def test_done_survives_a_flap_but_a_new_stage_rearms_it_and_old_rows_do_not_collide(self):
-        sent, last = set(), {'f1': ('qa', False)}
+        sent, last = set(), {self.K1: ('qa', False)}
         row = self.feature_row(stage='merge', mark='Done')
         self.assertEqual(len(watch.diff_events(last, [row], None, sent)), 1)
-        last['f1'] = ('merge', False)  # idle flap: no new done
+        last[self.K1] = ('merge', False)  # idle flap: no new done
         self.assertEqual(watch.diff_events(last, [row], None, sent), [])
         watch.diff_events(last, [self.feature_row(stage='qa')], None, sent)  # a real move back, then done again
-        last['f1'] = ('qa', False)
+        last[self.K1] = ('qa', False)
         self.assertEqual(len(watch.diff_events(last, [row], None, sent)), 1)
         old = [dict(self.row, id=i, title='Fullstack', stage='merge', mark='Done') for i in ('s1', 's2')]
         self.assertEqual(len(watch.diff_events({'s1': ('qa', False), 's2': ('qa', False)}, old, None, set())), 2)
@@ -432,14 +434,25 @@ class ServiceTests(unittest.TestCase):
         sent = set()
         done = self.feature_row(stage='merge', mark='Done')
         watch.diff_events({}, [done], None, sent)  # first seen already Done
-        flap = {'f1': ('merge', False)}
+        flap = {self.K1: ('merge', False)}
         self.assertEqual(watch.diff_events(flap, [done], None, sent), [])
         sent = set()
         lag = dict(self.feature_row(stage='qa'), id='f2')
-        last = {'f1': ('qa', False), 'f2': ('review', False)}
+        last = {self.K1: ('qa', False), self.K2: ('review', False)}
         self.assertEqual(len(watch.diff_events(last, [done, lag], None, sent)), 2)  # done + f2's forward move
-        last['f2'] = ('qa', False)
+        last[self.K2] = ('qa', False)
         self.assertEqual(watch.diff_events(last, [done, dict(done, id='f2')], None, sent), [])
+
+    def test_the_next_feature_of_a_session_is_not_a_stage_move_but_its_own_moves_are(self):
+        sent, last = set(), {}
+        first = self.feature_row(stage='smoke', mark='Done')
+        watch.diff_events(last, [first], None, sent)  # first seen: remembered, no move
+        nxt = dict(first, feature='Next (#9)', branch='feat/y', stage='implement', mark='In progress')
+        self.assertEqual(watch.diff_events(last, [nxt], None, sent), [])  # the same session on a new Feature: no "Smoke -> Build"
+        self.assertEqual(watch.diff_events(last, [dict(nxt, stage='gate')], None, sent), ['Next (#9): Build → Gate'])
+        old = dict(self.row, id='s1', title='Fullstack', stage='smoke')  # a row from an old mod still keys on its session
+        watch.diff_events(last, [old], None, sent)
+        self.assertEqual(len(watch.diff_events(last, [dict(old, stage='review')], None, sent)), 1)
 
     def test_pr_lookup_rejects_a_flag_branch_a_foreign_remote_and_non_object_json(self):
         with mock.patch.object(watch, 'repo_of', return_value='o/r'), mock.patch.object(watch.subprocess, 'run') as run:
