@@ -1,0 +1,153 @@
+{
+  "_note": "Pinned from each vendor's published checksums (node SHASUMS256.txt, Claude Code manifest.json, Codex codex-package_SHA256SUMS, Antigravity CLI manifest). Refresh deliberately; a mismatch at install time refuses.",
+  "node": {
+    "version": "22.24.0",
+    "kind": "node",
+    "platforms": {
+      "linux-x64": {
+        "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.xz",
+        "sha256": "d97f6cf3dcda8aac8401ffc168b0e6b6debb387a10816752e40e4bc88de33fa2"
+      },
+      "linux-arm64": {
+        "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-arm64.tar.xz",
+        "sha256": "2c80687029b236cb3db838be270e061391b6cee0bf32ac9aa303a3f15c405152"
+      }
+    }
+  },
+  "claude": {
+    "version": "2.1.340",
+    "kind": "claude-cli",
+    "platforms": {
+      "linux-x64": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.340/linux-x64/claude",
+        "sha256": "cbb5466c580f0d0dbff671571eba215867736d43af8e7b894446fd4393aac5b4"
+      },
+      "linux-arm64": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.340/linux-arm64/claude",
+        "sha256": "1b4d58966e975d11ad2c7d93ff9bb534d827ebe6ea0e14567089e45804a8fb2a"
+      },
+      "linux-x64-musl": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.340/linux-x64-musl/claude",
+        "sha256": "8337137ea962c5988e34ac3bcd0f1008b4fc0930b004c01137dd36600172218c"
+      },
+      "linux-arm64-musl": {
+        "url": "https://downloads.claude.ai/claude-code-releases/2.1.340/linux-arm64-musl/claude",
+        "sha256": "fe6cbde9daf42ad49b6bbcb0c45ebfb915e2aa784ae94e17a3783b81989a5579"
+      }
+    }
+  },
+  "codex": {
+    "version": "0.169.0",
+    "kind": "codex-cli",
+    "platforms": {
+      "linux-x64": {
+        "url": "https://releases.openai.com/codex/releases/0.169.0/codex-package-x86_64-unknown-linux-musl.tar.gz",
+        "sha256": "3b8ed091149cc63a59046b9f094bcfa21cdb4dda15ede441ce369bcee4a71ba0"
+      },
+      "linux-arm64": {
+        "url": "https://releases.openai.com/codex/releases/0.169.0/codex-package-aarch64-unknown-linux-musl.tar.gz",
+        "sha256": "c8d0b4ab2a97c595b70b10412d36d0d5464dcef1e1d3246b073d48017cdf5a4f"
+      }
+    }
+  },
+  "agy": {
+    "version": "1.5.28",
+    "kind": "agy-cli",
+    "platforms": {
+      "linux-x64": {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64/cli_linux_x64.tar.gz",
+        "sha512": "011437903a2f6ecd91e7ad84730a8601429ae143efdbd3ffe1878147674bd5d083a692d6af5324dd85bb81806d7e78deacf0b97b2cb24e5a75711699597ebc11"
+      },
+      "linux-x64-musl": {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-x64-musl/cli_linux_x64_musl.tar.gz",
+        "sha512": "e254e14f5759f77d8eb3c9a8859c6d88378967989125d31f1d690408ee6798a6c63fe40e8c3b8168926f91b85a9a60bcd9dcb51c434dc7efb12cb0c1e00e1692"
+      },
+      "linux-arm64": {
+        "url": "https://storage.googleapis.com/antigravity-public/antigravity-cli/1.5.28-5974023193100288/linux-arm/cli_linux_arm64.tar.gz",
+        "sha512": "1e38c0ebd06af60180a5966bbae154679b96dd1532cb90e2ca812ca4b8f0ade8cee7d2fc81a8038424beadd3f557bfdc9b7f69db9ba9fe62806b169326f98d16"
+      }
+    }
+  },
+  "apps": {
+    "claude": {
+      "name": "Claude Desktop",
+      "version": "18.57950.2",
+      "kind": "deb",
+      "detect": {
+        "commands": [
+          "claude-desktop"
+        ],
+        "desktop": [
+          "com.anthropic.Claude.desktop"
+        ],
+        "dpkg": [
+          "claude-desktop"
+        ]
+      },
+      "platforms": {
+        "linux-x64": {
+          "url": "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_18.57950.2_amd64.deb",
+          "sha256": "de426079f44620487d159b368d3129ebd6bd88d9756ef9dceb4104896dbbb8f4"
+        },
+        "linux-arm64": {
+          "url": "https://downloads.claude.ai/claude-desktop/apt/stable/pool/main/c/claude-desktop/claude-desktop_18.57950.2_arm64.deb",
+          "sha256": "31e3682f1c9a5ec2eb8f299c0ea2c36787c7522f10679a0d7f8e354abb4e215f"
+        }
+      },
+      "skip": {
+        "linux": "installs only on Debian/Ubuntu (apt); get it from https://code.claude.com/docs/en/desktop-linux"
+      }
+    },
+    "codex": {
+      "name": "Codex app",
+      "detect": {
+        "commands": [
+          "codex-desktop"
+        ],
+        "desktop": [
+          "codex.desktop",
+          "chatgpt.desktop"
+        ]
+      },
+      "skip": {
+        "linux": "no Linux build exists (macOS and Windows only)"
+      }
+    },
+    "agy": {
+      "name": "Antigravity app",
+      "version": "2.39.0",
+      "kind": "tarball",
+      "note": "the vendor publishes no checksum for this tarball; the pin is a SHA-256 taken by us when the version was chosen",
+      "detect": {
+        "commands": [
+          "antigravity",
+          "antigravity-app"
+        ],
+        "desktop": [
+          "antigravity.desktop",
+          "antigravity-ide.desktop"
+        ]
+      },
+      "platforms": {
+        "linux-x64": {
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/linux-x64/Antigravity.tar.gz",
+          "sha256": "0f32b62a9fc6a72f65b33f0796e0c4aa1ae199f7a69c0581dec36c5ef92986a0"
+        },
+        "linux-arm64": {
+          "url": "https://storage.googleapis.com/antigravity-public/antigravity-hub/2.39.0-6460267027103744/linux-arm/Antigravity.tar.gz",
+          "sha256": "e963166df04efccbd4516e08de5f87b0cf917cd96ec31c06547066b86910fc62"
+        }
+      },
+      "skip": {
+        "linux": "no build for this platform"
+      }
+    }
+  },
+  "ai-delegator": {
+    "kind": "npm-package",
+    "spec": "@maximus_shogun/ai-delegator@^1",
+    "bin": {
+      "ai-delegator": "dist/cli/index.js"
+    }
+  }
+}

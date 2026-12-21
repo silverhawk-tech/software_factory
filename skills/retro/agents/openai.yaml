@@ -1,0 +1,5 @@
+interface:
+  display_name: "Retro"
+  short_description: "Retrospective on a coding session. Only when the owner asks, or says yes to the end-of-Feature question."
+policy:
+  allow_implicit_invocation: true

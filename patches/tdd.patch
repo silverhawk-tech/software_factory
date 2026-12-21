@@ -1,0 +1,29 @@
+diff -ruN upstream/mattpocock/tdd/SKILL.md dev-skills/skills/tdd/SKILL.md
+--- upstream/mattpocock/tdd/SKILL.md
++++ dev-skills/skills/tdd/SKILL.md
+@@ -19,11 +19,7 @@
+ 
+ A **seam** is the public boundary you test at: the interface where you observe behavior without reaching inside. Tests live at seams, never against internals.
+ 
+-**Test only at pre-agreed seams.** Before writing any test, write down the seams under test and confirm them with the user. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+-
+-Ask: "What's the public interface, and which seams should we test?" Give each proposed seam a one-line note on what it catches and what it misses.
+-
+-When the shape of that interface is itself in question (how deep the module is, where the seam belongs, what the interface should expose), call the Skill tool with "codebase-design" for the vocabulary. It is the shared source of the module, interface, depth, seam, adapter, leverage and locality terms, and it is a reference to consult, not a session to run.
++**Test only at pre-agreed seams.** Use the seams agreed in the spec; if none are specified, stop and report instead of guessing. No test is written at an unconfirmed seam. You can't test everything, so agreeing the seams up front is how testing effort lands on the critical paths and complex logic instead of every edge case.
+ 
+ ## Anti-patterns
+ 
+@@ -35,4 +31,11 @@
+ 
+ - **Red before green.** Write the failing test first, then only enough code to pass it. Don't anticipate future tests or add speculative features.
+ - **One slice at a time.** One seam, one test, one minimal implementation per cycle.
+-- **Refactoring is not part of the loop.** It belongs to the review stage (see the `code-review` skill), not the red → green implementation cycle.
++- **Refactoring is not part of the loop.** It belongs to the review stage (see the `review` skill), not the red → green implementation cycle.
++
++## Testing rules
++
++- **No fixed sleeps.** Poll or use `waitFor` on explicit state instead of fixed-duration waits.
++- **Real disposable DB.** Run integration tests against a real disposable database, never only in-memory stores.
++- **Contract tests and mutation checks.** Write contract tests from the spec before reading the implementation, and mutation-check critical logic.
++- **No hard-coded calendar dates.** Derive fixture dates from the test clock instead of hard-coding calendar dates.

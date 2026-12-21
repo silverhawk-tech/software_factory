@@ -1,0 +1,132 @@
+#!/usr/bin/env python3
+"""Self-check for the model policy (skills/delegation/model_policy.py + check-models.sh, issue 136). Run: python3 hooks/test_model_policy.py"""
+import testtmp  # first: a private temp root for this run, removed on exit (hooks/testtmp.py)
+import copy, json, os, stat, subprocess, sys, tempfile
+root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "delegation")
+sys.path.insert(0, root)
+import model_policy as mp
+base = json.load(open(os.path.join(root, "pins.json")))
+bad = 0
+def check(name, cond):
+    global bad
+    bad += not cond
+    print("ok  " if cond else "FAIL", name)
+def run(live):
+    p = copy.deepcopy(base); rep = tempfile.mkdtemp()
+    log, new, reports = mp.apply(p, live, None, rep)
+    return p, log, new, reports
+
+# 1 frontier: newer ask-first version gets the older one's lists, never allowed; both kept
+p, log, new, _ = run({"codex": ["gpt-6.4-astra", "gpt-6.2-astra"]})
+check("frontier: added to ask_owner_first", "gpt-6.4-astra" in p["ask_owner_first"])
+check("frontier: never in allowed", "gpt-6.4-astra" not in sum(p["allowed"].values(), []))
+check("frontier: same lists as 6.3 astra (known_not_adopted)", "gpt-6.4-astra" in p["known_not_adopted"])
+check("frontier: older kept", "gpt-6.2-astra" in p["ask_owner_first"] and not new)
+
+fp = {"allowed": {"codex": ["gpt-6-zed"]}, "ask_owner_first": ["gpt-6-zed"], "banned": [], "known_not_adopted": ["gpt-6-zed"],
+      "families": {"gpt-zed": {"match": r"gpt-(?P<v>\d+(?:\.\d+)*)-zed", "tier": "frontier", "ask_first": True}}}
+mp.apply(fp, {"codex": ["gpt-6.1-zed"]})
+check("frontier ask_first: older id sitting in allowed does not pull the newer one into allowed", "gpt-6.1-zed" not in fp["allowed"]["codex"] and "gpt-6.1-zed" in fp["ask_owner_first"] and "gpt-6.1-zed" in fp["known_not_adopted"])
+
+# 2 weaker: copies config incl. allowed
+p, log, new, _ = run({"codex": ["gpt-6.1-luna", "gpt-6-luna"]})
+check("weaker: copies allowed of older version", "gpt-6.1-luna" in p["allowed"]["codex"] and "gpt-6-luna" in p["allowed"]["codex"] and not new)
+
+# 3 mid: added, allowed, tier moves
+p, log, new, _ = run({"codex": ["gpt-6.2-terra", "gpt-6.1-terra"]})
+check("mid: added to allowed", "gpt-6.2-terra" in p["allowed"]["codex"] and not new)
+check("mid: tier moves to it", p["families"]["gpt-terra"].get("current") == "gpt-6.2-terra")
+p, _, new, _ = run({"agy": ["gemini-5-hydrogen-medium", "gemini-4-hydrogen-medium"]})
+check("mid agy: effort variant matched to its own older variant", "gemini-5-hydrogen-medium" in p["allowed"]["agy"] and "gemini-5-hydrogen-high" not in p["allowed"]["agy"])
+
+p, _, new, _ = run({"agy": [f"gemini-5-hydrogen-{e}" for e in ("low", "medium", "high", "xhigh")] + ["gemini-4-hydrogen-medium"]})
+check("mid: tier moves to an allowed variant, not xhigh", p["families"]["gemini-hydrogen"].get("current") in ("gemini-5-hydrogen-low", "gemini-5-hydrogen-medium", "gemini-5-hydrogen-high") and "gemini-5-hydrogen-xhigh" not in p["allowed"]["agy"])
+p2 = copy.deepcopy(base); del p2["known_not_adopted"]
+check("missing known_not_adopted does not crash", mp.apply(p2, {"codex": ["gpt-6.4-astra"]})[2] == [])
+
+# 3b mid: the machine-read defaults line in models.md follows `current` (issue 142)
+md = os.path.join(tempfile.mkdtemp(), "models.md"); import shutil; shutil.copy(os.path.join(root, "models.md"), md)
+mp.apply(copy.deepcopy(base), {"codex": ["gpt-6.2-terra", "gpt-6.1-terra"]}, md)
+check("mid: models.md defaults line moves to the new current", "gpt-terra=gpt-6.2-terra" in open(md).read() and "gpt-terra=gpt-6.1-terra" not in open(md).read())
+
+# 4 no reference: nothing changes, report written, id stays NEW
+p, log, new, reports = run({"agy": ["gemini-4-helium-medium"], "codex": ["gpt-7-zeta"]})
+p.pop("families"); b = copy.deepcopy(base); b.pop("families")
+check("no reference: pins unchanged", p == b and not log)
+check("no reference: reported as new", new == ["gemini-4-helium-medium", "gpt-7-zeta"])
+check("no reference: report file has the three fields", len(reports) == 2 and all(all(w in open(r).read() for w in ("official docs", "tier", "decide", "never blogs or news", "ai.google.dev" if "helium" in r else "openai.com")) for r in reports))
+p, log, new, reports = run({"agy": ["gemini-4-neon-medium", "gemini-4-neon-high"]})
+check("known ids: nothing happens", not log and not new and not reports)
+
+# 5 retired: older removed only when a newer sibling is live
+p, log, new, _ = run({"codex": ["gpt-6.3-astra"]})
+check("retired: 6.2 astra removed when 6.3 live and 6.2 gone", "gpt-6.2-astra" not in p["ask_owner_first"] and "gpt-6.3-astra" in p["ask_owner_first"])
+check("retired: logged once", [l[2] for l in log].count("gpt-6.2-astra") == 1)
+p, log, new, _ = run({"codex": []})
+check("retired: empty live list removes nothing", not log and "gpt-6.2-astra" in p["ask_owner_first"])
+
+# 6 issue 166: an id with no number gets ONE official-docs check, then `decide`
+U = "https://ai.google.dev/gemini-api/docs/models"
+def dec(tier, items, src=U, prov="agy", pins=None):
+    p = pins or copy.deepcopy(base)
+    try: mp.decide(p, prov, tier, src, items); err = None
+    except ValueError as e: err = str(e)
+    return p, err
+p, err = dec("mid", ["gemini-lithium-medium=gemini-helium-medium", "gemini-lithium-xhigh=gemini-helium-xhigh"])
+check("decide mid: new id allowed like the old one", not err and "gemini-lithium-medium" in p["allowed"]["agy"])
+check("decide mid: xhigh pair stays ask-first, not allowed", "gemini-lithium-xhigh" in p["ask_owner_first"] and "gemini-lithium-xhigh" not in p["allowed"]["agy"])
+check("decide mid: the family default moves", p["families"]["gemini-hydrogen"]["current"] == "gemini-lithium-medium")
+check("decide mid: source recorded", p["decisions"][-1]["source"] == U and p["decisions"][-1]["ids"][0] == "gemini-lithium-medium")
+md2 = os.path.join(tempfile.mkdtemp(), "models.md"); shutil.copy(os.path.join(root, "models.md"), md2)
+p = copy.deepcopy(base); mp.decide(p, "agy", "mid", U, ["gemini-lithium-medium=gemini-helium-medium"], md2)
+check("decide mid: models.md defaults line and note follow", "gemini-hydrogen=gemini-lithium-medium" in open(md2).read() and U in open(md2).read())
+p, err = dec("frontier", ["gemini-xenon-high"])
+check("decide frontier: ask-first and not adopted, never allowed", not err and "gemini-xenon-high" in p["ask_owner_first"] and "gemini-xenon-high" in p["known_not_adopted"] and "gemini-xenon-high" not in p["allowed"]["agy"])
+check("decide frontier: family default does not move", p["families"]["gemini-hydrogen"]["current"] == base["families"]["gemini-hydrogen"]["current"])
+p, err = dec("weaker", ["gemini-krypton-low"])
+check("decide weaker: not adopted, not allowed", not err and "gemini-krypton-low" in p["known_not_adopted"] and "gemini-krypton-low" not in p["ask_owner_first"] and "gemini-krypton-low" not in p["allowed"]["agy"])
+for name, args, want in (("a blog is refused", ("mid", ["gemini-lithium-medium=gemini-helium-medium"], "https://blog.example.com/gemini"), "official docs"),
+                         ("a look-alike host is refused", ("frontier", ["gemini-xenon-high"], "https://ai.google.dev.evil.example/x"), "official docs"),
+                         ("the wrong maker is refused", ("frontier", ["gemini-xenon-high"], "https://openai.com/index/x"), "official docs"),
+                         ("mid without OLD is refused", ("mid", ["gemini-lithium-medium"]), "NEW=OLD"),
+                         ("an unpinned OLD is refused", ("mid", ["gemini-lithium-medium=gemini-nope-medium"]), "NEW=OLD"),
+                         ("an unknown tier is refused", ("god", ["gemini-xenon-high"]), "tier"),
+                         ("an id already pinned is refused", ("frontier", ["gemini-helium-high"]), "already")):
+    p, err = dec(*args)
+    check("decide: " + name + ", pins unchanged", bool(err) and want in err and p == base)
+ov = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "export", "overlay", "skills", "delegation", "pins.json")
+check("official_docs in the public overlay pins equals the private one (the overlay is merged away in the export)", not os.path.exists(ov) or json.load(open(ov)).get("official_docs") == base["official_docs"])
+for name, args, want in (("an http source is refused", ("frontier", ["gemini-xenon-high"], "http://ai.google.dev/x"), "official docs"),
+                         ("a file source is refused", ("frontier", ["gemini-xenon-high"], "file://ai.google.dev/etc/passwd"), "official docs"),
+                         ("a userinfo source is refused", ("frontier", ["gemini-xenon-high"], "https://evil.example@ai.google.dev/x"), "official docs"),
+                         ("a backslash source is refused", ("frontier", ["gemini-xenon-high"], "https://evil.example\\@ai.google.dev/x"), "official docs"),
+                         ("an empty id is refused", ("frontier", [""]), "model id"),
+                         ("an empty NEW in a pair is refused", ("mid", ["=gemini-helium-medium"]), "model id"),
+                         ("mid with a codex source for a gemini family is refused", ("mid", ["gemini-lithium-medium=gemini-helium-medium"], "https://openai.com/index/x", "codex"), "exactly one"),
+                         ("mid with a frontier id of the same vendor riding along is refused", ("mid", ["gpt-6.2-terra=gpt-6.1-terra", "gpt-sneaky=gpt-6.1-sol"], "https://openai.com/index/x", "codex"), "family"),
+                         ("mid with a second family riding along is refused", ("mid", ["gemini-lithium-medium=gemini-helium-medium", "gemini-sneaky=gemini-4-neon-medium"]), "family")):
+    p, err = dec(*args)
+    check("decide: " + name + ", pins unchanged", bool(err) and want in err and p == base)
+# the CLI end to end
+tmp2 = tempfile.mkdtemp(); pp = os.path.join(tmp2, "pins.json"); shutil.copy(os.path.join(root, "pins.json"), pp)
+cli = subprocess.run([sys.executable, os.path.join(root, "model_policy.py"), "decide", pp, "--provider", "agy", "--tier", "frontier", "--source", U, "gemini-xenon-high"], capture_output=True, text=True)
+check("decide CLI: writes pins.json", cli.returncode == 0 and "gemini-xenon-high" in json.load(open(pp))["ask_owner_first"])
+cli = subprocess.run([sys.executable, os.path.join(root, "model_policy.py"), "decide", pp, "--provider", "agy", "--tier", "frontier", "--source", "https://news.example.com/x", "gemini-zzz-high"], capture_output=True, text=True)
+check("decide CLI: a news source exits 2 and writes nothing", cli.returncode == 2 and "gemini-zzz-high" not in open(pp).read())
+
+# check-models.sh end to end with stub agy / ai-delegator
+tmp = tempfile.mkdtemp(); bindir = os.path.join(tmp, "bin"); os.makedirs(bindir)
+for n, body in (("agy", 'printf "gemini-4-hydrogen-medium\\t-\\ngemini-9-hydrogen-medium\\t-\\ngemini-4-helium-low\\t-\\n"'), ("ai-delegator", 'echo \'{"model": "gpt-6.1-terra"}\'')):
+    open(os.path.join(bindir, n), "w").write("#!/bin/sh\n" + body + "\n"); os.chmod(os.path.join(bindir, n), 0o755)
+skill = os.path.join(tmp, "skill"); os.makedirs(skill)
+for n in ("check-models.sh", "model_policy.py", "pins.json", "models.md"):
+    open(os.path.join(skill, n), "w").write(open(os.path.join(root, n)).read())
+env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], XDG_STATE_HOME=os.path.join(tmp, "state"), HOME=tmp)
+r = subprocess.run(["bash", os.path.join(skill, "check-models.sh")], env=env, capture_output=True, text=True, cwd=tmp)
+pins = json.load(open(os.path.join(skill, "pins.json")))
+stamp = json.load(open(os.path.join(tmp, "state", "model-guard", "stamp.json")))
+check("e2e: exit 0", r.returncode == 0)
+check("e2e: mid version added to allowed", "gemini-9-hydrogen-medium" in pins["allowed"]["agy"])
+check("e2e: no-reference id only in stamp.new, not in pins", stamp["new"] == ["gemini-4-helium-low"] and "gemini-4-helium-low" not in json.dumps(pins))
+check("e2e: report file + models.md note", os.path.exists(os.path.join(tmp, "state", "model-guard", "new-model-reports", "gemini-4-helium-low.md")) and "gemini-9-hydrogen-medium" in open(os.path.join(skill, "models.md")).read())
+sys.exit(1 if bad else 0)

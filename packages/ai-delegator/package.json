@@ -1,0 +1,64 @@
+{
+  "name": "@maximus_shogun/ai-delegator",
+  "version": "1.4.0",
+  "description": "Local MCP server for explicit cross-provider delegation between Codex, Claude Code, and Antigravity CLI.",
+  "main": "dist/index.js",
+  "bin": {
+    "ai-delegator": "dist/cli/index.js"
+  },
+  "files": [
+    "dist",
+    "skill",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "test": "vitest run --exclude \"**/*.integration.test.ts\"",
+    "build": "tsc",
+    "dev": "tsx src/index.ts",
+    "test:integration": "node scripts/check-integration-env.mjs && vitest run tests/*.integration.test.ts",
+    "prepack": "npm run build",
+    "prepublishOnly": "npm test",
+    "prepare": "npm run build",
+    "test:packed-cli": "node scripts/smoke-packed-cli.mjs"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "codex",
+    "claude-code",
+    "antigravity",
+    "ai-agents",
+    "delegation"
+  ],
+  "author": "Software Factory contributors",
+  "license": "MIT",
+  "type": "module",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/silverhawk-tech/software_factory.git",
+    "directory": "packages/ai-delegator"
+  },
+  "homepage": "https://github.com/silverhawk-tech/software_factory/tree/main/packages/ai-delegator#readme",
+  "bugs": {
+    "url": "https://github.com/silverhawk-tech/software_factory/issues"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/server": "^2.4.0",
+    "jsonc-parser": "^3.3.1",
+    "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.0.0",
+    "@types/node": "^26.2.0",
+    "tsx": "^4.23.12",
+    "typescript": "^7.0.2",
+    "vitest": "^4.1.11"
+  },
+  "allowScripts": {
+    "esbuild@0.28.2": true
+  }
+}

@@ -1,0 +1,209 @@
+{
+  "_note": "Single source of truth for hook wiring. {{DS}} is replaced by the installed 'current' directory. The installer (installer/merge.py) renders these entries into each agent's config.",
+  "claude": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|mcp__ai-delegator__.*",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/skills/delegation/model-guard.py",
+            "statusMessage": "GOAL model-guard: every AI call uses an approved model, picked after checking today's model list."
+          }
+        ]
+      },
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-secrets.py",
+            "statusMessage": "GOAL guard-secrets: keep passwords, keys and tokens off the screen and out of logs."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-prod.py",
+            "statusMessage": "GOAL guard-prod: log everything that touches PROD and block PROD changes without the owner's recent approval."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-merge.py",
+            "statusMessage": "GOAL guard-merge: no PR merge or PROD release until the checks passed on the exact commit."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-skill-install.py",
+            "statusMessage": "GOAL guard-skill-install: scan a new skill or plugin source before it is installed."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-detach.py",
+            "statusMessage": "GOAL guard-detach: long jobs run in the background with a timeout, so their end wakes the manager."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-ci-poll.py",
+            "statusMessage": "GOAL guard-ci-poll: no sleep loops polling CI; wait with one bounded --watch or the PR monitor."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-live-branch.py",
+            "statusMessage": "GOAL guard-live-branch: keep the live dev-skills checkout on its base branch; new branches go in a worktree."
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-config.py",
+            "statusMessage": "GOAL guard-config: agents may not edit the dev-skills config file (trusted owners, live checkout)."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__ai-delegator__delegate_.*|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/delegation-log.py pre"
+          }
+        ]
+      }
+    ],
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/owner-approve.py",
+            "timeout": 90,
+            "statusMessage": "GOAL owner-approve: record the owner's chat word 'approve release #<n>' for the head the manager asked about."
+          }
+        ]
+      }
+    ],
+    "SessionStart": [
+      {
+        "matcher": "compact",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "bash {{DS}}/hooks/post-compact.sh",
+            "statusMessage": "GOAL post-compact: after a long chat is summarised, bring the standing rules back so they are not forgotten."
+          }
+        ]
+      },
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/version-drift.py",
+            "statusMessage": "GOAL version-drift: warn when Claude, Codex and Gemini hold different dev-skills versions."
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/session-tmp.py",
+            "statusMessage": "GOAL session-tmp: give this session its own temp folder (TMPDIR), so its tests, gates and delegates leave nothing in /tmp."
+          }
+        ]
+      }
+    ],
+    "SessionEnd": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/session-tmp.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/retro-reminder.py"
+          }
+        ]
+      },
+      {
+        "matcher": "AskUserQuestion",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/owner-approve.py",
+            "timeout": 90,
+            "statusMessage": "GOAL owner-approve: record the owner's pick 'Approve' on 'Approve release #<n>?'."
+          }
+        ]
+      },
+      {
+        "matcher": "mcp__ai-delegator__delegate_.*|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/delegation-log.py"
+          }
+        ]
+      }
+    ],
+    "PostToolUseFailure": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/delegation-log.py"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/sdlc-judge.py",
+            "timeout": 120,
+            "statusMessage": "GOAL sdlc-judge: the manager may not stop with its Feature unfinished and nothing set to wake it."
+          }
+        ]
+      }
+    ]
+  },
+  "codex": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-merge.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-secrets.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-config.py"
+          }
+        ]
+      }
+    ]
+  }
+}

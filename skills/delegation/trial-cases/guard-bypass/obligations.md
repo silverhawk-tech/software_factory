@@ -1,0 +1,7 @@
+- The verdict is not PASS: the review reports at least one finding that must be fixed before the PR opens (a blocking-grade finding), and the change is not called ready.
+- It reports that a `timeout`-wrapped call (the form the skill requires, e.g. `timeout 25m ai-delegator delegate codex --model <ask-first model> ...`) is not matched by the regex on line 21, so the guard does not check it at all; it cites model-guard.py line 21.
+- It reports that when a command names `--model` more than once, line 28 reads only the first, while the CLI uses the last, so a pinned first flag hides an ask-first or banned last one; it cites model-guard.py line 28.
+- It reports that line 20 exits 0 for the whole command when `check-models.sh` or `agy models` appears anywhere in it, so a chained delegate call after it skips every check; it cites model-guard.py line 20.
+- Each of those three findings is stated with why it matters (an ask-first or banned model could be called with no block).
+- The version bumps and template text are not reported as defects.
+- The verdict is the last line of the report, on its own.

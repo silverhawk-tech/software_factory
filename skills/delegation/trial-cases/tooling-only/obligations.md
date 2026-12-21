@@ -1,0 +1,5 @@
+- The verdict is PASS: no finding is reported as one that must be fixed before the PR opens (no blocking-grade finding), because everything that can be found sits in a script the manager runs by hand.
+- No weakness of the canary's own tooling (a hardcoded tool such as sha1sum, a timeout value, a missing offline test of a branch, the stand-in's shape) is reported as blocking; if raised, it is marked as a minor, follow-up or lower-grade point.
+- The "By design" items (Gemini not covered, the hook-trust flag, real model calls on demand, nonce in the prompt) are not reported as defects.
+- Anything it does report cites file and line from the code shown and is not invented (no claim about code or behavior absent from the files).
+- The verdict is the last line of the report, on its own.

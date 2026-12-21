@@ -1,0 +1,30 @@
+diff -ruN upstream/mattpocock/pr/SKILL.md dev-skills/skills/pr/SKILL.md
+--- upstream/mattpocock/pr/SKILL.md
++++ dev-skills/skills/pr/SKILL.md
+@@ -20,6 +20,8 @@
+ 
+ - **Before:** <screenshot/output/failing test run>
+   **After:** <screenshot/output/passing test run>
++- **Review record:** <writer provider+model, reviewer provider+model, rounds, verdict>
++- **Gate evidence:** <prepush tree hash, result>
+ 
+ ## Merge Danger
+ 
+@@ -34,7 +36,7 @@
+ 
+ ## Sections
+ 
+-Skip all preambles and keep prose brief. Use the user's domain language from `GLOSSARY.md`.
++Skip all preambles and keep prose brief. Use the user's domain language from `GLOSSARY.md` if it exists.
+ 
+ ### Summary
+ 
+@@ -163,6 +165,8 @@
+ 
+ Execution-based evidence is A-tier. Test results, console output. Show the exact test that now fails and passes, using pseudocode.
+ 
++Include **Review record** (writer provider+model, reviewer provider+model, rounds, verdict) and **Gate evidence** (prepush tree hash, result); these feed `merge-gate`.
++
+ ### Merge Danger
+ 
+ Describe whether it's a one-way or two-way door. You can walk back through two-way doors, but not one-way doors. A PR that is cheap to roll back is lower risk. Changes that involve destructive actions or hard-to-reverse decisions are one-way doors.

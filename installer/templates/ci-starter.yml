@@ -1,0 +1,20 @@
+# Starter CI: runs your tests on every pull request, on GitHub-hosted runners (no secrets).
+# Added once by install.sh --ci-starter; it is your file now: edit it freely.
+name: CI
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Run the tests
+        # EDIT THIS: replace the block with your own test command (for example `make test`).
+        run: |
+          if [ -f Makefile ] && grep -q '^test:' Makefile; then make test
+          elif [ -f package.json ]; then npm install && npm test
+          elif [ -f pyproject.toml ] || [ -f setup.py ] || [ -d tests ]; then python3 -m unittest discover
+          else echo "no test command found: edit .github/workflows/ci.yml"; exit 1; fi

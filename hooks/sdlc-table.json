@@ -1,0 +1,826 @@
+{
+ "version": 1,
+ "doc": "Approved decision table (docs/table-retro.md, owner 2026-12-04). Rows are checked in order, first match wins. Read by hooks/sdlc-judge.py (enforce=judge: every row with a match) and, through its --check mode, by the manager-watch watchdog. enforce=skill rows are wording in the stage skill named in `skill`; a row without a match is kept but not evaluated. Conventions (owner, 2026-12-04): R23 reads the post-merge `stage-record.py record smoke` record; R28 reads `OPEN DECISION:` lines in the markdown files the branch changed; R34 reads the post-merge `stage-record.py record ownercheck` record. Change a row only through a PR with its test (hooks/test_sdlc_judge.py).",
+ "guard": [
+  "!job_running",
+  "!asked_owner",
+  "!waiting_session"
+ ],
+ "rows": [
+  {
+   "id": "R01",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 2,
+   "when": "A tool call was denied by the permission classifier or a hook (same action denied once or more), gates otherwise green",
+   "who": "M, then O",
+   "next": "a tool call was just denied ({denied}). Do not retry it or work around it: name the exact blocker and the permitted alternative; if there is none, ask the owner to perform or permit it.",
+   "escalation": "N3 at once if no permitted alternative; the owner performs or permits the action",
+   "match": [
+    "denied",
+    "!pr_closed"
+   ],
+   "cap": 1,
+   "thresholds": {}
+  },
+  {
+   "id": "R02",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 2,
+   "when": "A context compaction happened since the last verified state, and the manager is about to act on or assert prior decisions, job state or a session label",
+   "who": "M",
+   "next": "the context was compacted and you have not re-checked live state since. Before acting on the summary, re-anchor from live state (`git status`, `gh pr view --json state,headRefOid`, running jobs, the session list or docs/STATE.md) and say what you observed versus what the summary claims.",
+   "escalation": "If a decision cannot be recovered from durable records: N3 asks only that decision",
+   "match": [
+    "compacted_unanchored",
+    "!observer_armed",
+    "!pr_closed",
+    "!release_asked"
+   ],
+   "cap": 1,
+   "thresholds": {}
+  },
+  {
+   "id": "R03",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A quota or usage figure is about to be used to stop or pause work",
+   "who": "M",
+   "next": "Read what the metric means (used vs remaining) and check every window with `get_ai_status` before declaring the 15% reserve breached",
+   "escalation": "Owner grants an exception only if the verified threshold is breached",
+   "skill": "delegation"
+  },
+  {
+   "id": "R04",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "The turn is ending, work is unfinished, and a long job was started with `nohup`, `setsid`, `&` or `disown` (detached, not a harness child)",
+   "who": "M",
+   "next": "a detached job is running ({detached} process outside the harness, working in {br}) and nothing will wake you. Find it (`pgrep -af`), kill it, or re-run it with run_in_background and a timeout (25m delegate, 45m gate). Do not end the turn on it.",
+   "escalation": "N1 immediately; N2 after 5 min; N3 only if the process cannot be killed or re-run",
+   "match": [
+    "detached>=1",
+    "!pr_closed"
+   ],
+   "cap": 3,
+   "thresholds": {}
+  },
+  {
+   "id": "R05",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A background-job completion notice arrived, but the job was a launcher or wrapper, or its output file is empty or missing, or the exit code is unchecked",
+   "who": "M",
+   "next": "a background job just ended with an empty or missing result file. Do not report done: check the real worker (`pgrep -af`), the exit code and that the result file is not empty; re-run once with run_in_background and a timeout if it is empty.",
+   "escalation": "N1 on wake; N3 if the second run is empty or the job cannot be recovered",
+   "match": [
+    "job_result_empty"
+   ],
+   "cap": 3,
+   "thresholds": {}
+  },
+  {
+   "id": "R28",
+   "profile": "feature, governance, docs",
+   "enforce": "judge",
+   "wave": 2,
+   "when": "Build is about to start (or has started) and a decision is open: a design says \"no cap\" while the code caps at 100, an approval covered only part of the question, \"automatic\" has two meanings, the destination or scope was assumed",
+   "who": "M, then O",
+   "next": "{open_decisions} open decision(s) marked `OPEN DECISION:` in {decision_files}. Ready gate: ask the owner all of them in one batched question now (investigate the interfaces they touch first so the batch is complete) and keep independent work going. An unanswered default is not decided. When answered, rewrite each line as `DECIDED (owner, <date>): <answer>`.",
+   "escalation": "N3 once, batched",
+   "match": [
+    "open_decisions>=1",
+    "!pr_closed"
+   ],
+   "cap": 1,
+   "thresholds": {},
+   "stage": "implement"
+  },
+  {
+   "id": "R06",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A check whose result is \"the next turn end\" or a later event (a Stop-hook test, a deploy, a farm job) is about to run, and nothing is armed to observe it in this turn",
+   "who": "M",
+   "next": "Arm a background check or a dry run first; run the test only when a bounded observer exists; read its result before saying anything passed",
+   "escalation": "N1 when the observer times out; N3 only if the observer cannot be armed",
+   "skill": "verification-before-completion"
+  },
+  {
+   "id": "R08",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 2,
+   "when": "A PR shows no CI run, but the manager says \"queued\"",
+   "who": "M",
+   "next": "#{n} has no CI run for head {head7} (mergeable: {mergeable}), yet you called it queued. Check for a conflict, that a run exists for the head (`gh run list --commit {head}`) and the farm (ci_status) before calling it a queue; if the check appears later, wait for it.",
+   "escalation": "N1; N3 only if conflict or farm cannot be resolved",
+   "match": [
+    "said_queued",
+    "pr_open",
+    "ci_none",
+    "!pr_draft",
+    "!dirty",
+    "!unpushed"
+   ],
+   "cap": 1,
+   "thresholds": {},
+   "stage": "ci"
+  },
+  {
+   "id": "R07",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "Turn ends with CI, a deploy or a merge-when-green pending; the PR monitor is on but only reports problems, or the manager asked the owner to \"message me later\"",
+   "who": "M",
+   "next": "CI is still running on #{n} (head {head7}): register this Feature with mcp__manager-watch__feature_watch (action \"on\") so the manager-watch CI-finished ping wakes you; if the PR monitor is allowed you may also use ccd_pr set_monitor, but never retry it when auto mode refuses it. Then you may stop.",
+   "escalation": "N1 if no wake is armed; N2 at 2x the expected time; N3 if the runner stays unavailable past its bound",
+   "match": [
+    "!dirty",
+    "!unpushed",
+    "pr_open",
+    "!pr_draft",
+    "!ci_red",
+    "ci_pending",
+    "!observer_armed",
+    "!ci_watch"
+   ],
+   "cap": 1,
+   "thresholds": {},
+   "stage": "ci"
+  },
+  {
+   "id": "R09",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "The manager waits with a polling loop (`while pgrep ...; sleep`, `for ... gh pr view ...; sleep`) instead of a harness wake",
+   "who": "M",
+   "next": "a background job of this session is a polling loop. Replace it with one run_in_background watch with a timeout: the end of the job wakes you, a loop only burns the turn.",
+   "escalation": "Already refused by `guard-ci-poll`; no escalation",
+   "match": [
+    "polling_job"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "guard": [
+    "!asked_owner"
+   ]
+  },
+  {
+   "id": "R10",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A delegate or sub-session has written nothing new for 5 min",
+   "who": "M",
+   "next": "Check its output file, process state and elapsed time; buffered output is normal for a review, so distinguish silent from stuck; allow up to 15 min for a review, then ladder",
+   "escalation": "N1 at 5 min; N2 at 15 min; at 25 min treat as stuck: re-brief once, then `TaskStop` it and re-delegate at the same tier; N3 only if the re-run is also stuck",
+   "match": [
+    "delegate_alive",
+    "!delegate_never_started",
+    "delegate_quiet_min>=quiet_min"
+   ],
+   "cap": 3,
+   "thresholds": {
+    "quiet_min": 5,
+    "review_min": 15,
+    "stuck_min": 25,
+    "start_grace_min": 2
+   },
+   "guard": [
+    "!asked_owner"
+   ],
+   "variants": [
+    {
+     "id": "stuck",
+     "when": [
+      "delegate_elapsed_min>=stuck_min"
+     ],
+     "next": "a delegate has run {delegate_elapsed_min} min and wrote nothing for {delegate_quiet_min} min: treat it as stuck. Stop it (TaskStop), then re-delegate a smaller task.",
+     "cap": 3,
+     "once": true
+    },
+    {
+     "id": "review",
+     "when": [
+      "delegate_quiet_min>=review_min",
+      "!delegate_running"
+     ],
+     "next": "a delegate wrote nothing for {delegate_quiet_min} min, past the {review_min} min allowance for a review: check its process and output file, and stop it (TaskStop) if it is not running.",
+     "cap": 3
+    },
+    {
+     "id": "quiet",
+     "when": [
+      "!delegate_running"
+     ],
+     "next": "a delegate wrote nothing for {delegate_quiet_min} min: check its output file and process. Buffered output is normal for a review: allow up to {review_min} min before treating it as stuck.",
+     "cap": 3
+    }
+   ],
+   "stage": "implement"
+  },
+  {
+   "id": "R11",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A delegate or sub-session was started, but its brief file is missing or the worker never started (no process, no log, redirect not writable)",
+   "who": "M",
+   "next": "a delegate started {delegate_never_started} min ago has no worker process and no output: check that the brief file exists and is readable, the log path is writable and stdin is closed (`</dev/null`); relaunch once with run_in_background and a timeout.",
+   "escalation": "N1; N3 if a hook or permission blocks the launch twice",
+   "match": [
+    "delegate_never_started"
+   ],
+   "cap": 3,
+   "thresholds": {
+    "start_grace_min": 2
+   },
+   "guard": [
+    "!asked_owner"
+   ],
+   "stage": "implement"
+  },
+  {
+   "id": "R12",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A sub-session or delegate is idle after its expected finish time, or an owner-authorized sub-session is waiting for a \"go\" the manager could give",
+   "who": "M",
+   "next": "a sub-session has been idle {subsession_idle_min} min. Read its transcript (not its label), then nudge it once with the exact next step (push, run the gate). If it is still idle {n2_min} min later, take over the next safe step.",
+   "escalation": "N1 at expected finish; N2 at +15 min; N3 only for a confirmed owner decision",
+   "match": [
+    "subsession_idle_min>=idle_min",
+    "!pr_closed"
+   ],
+   "cap": 3,
+   "thresholds": {
+    "idle_min": 5,
+    "n2_min": 15
+   },
+   "guard": [
+    "!asked_owner"
+   ],
+   "stage": "implement"
+  },
+  {
+   "id": "R13",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A delegate or sub-session reported \"done\" or \"tests pass\"",
+   "who": "M",
+   "next": "Read its diff, `git status`, commits, and rerun lint, types, tests and build yourself; ask for a read-only cross-provider review of the diff; its report is not evidence. Uncommitted or unreviewed work is not done",
+   "escalation": "N1 if the checks fail: send findings back; N3 only for an unresolved scope or design choice",
+   "skill": "delegation"
+  },
+  {
+   "id": "R14",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A delegate brief is about to be sent",
+   "who": "M",
+   "next": "The brief names the implementer, the reviewer (a different provider), the bounded scope, the permitted tools (read-only vs file-edit vs command), the checks and the evidence expected. Include the manager's own test results when the delegate may not run commands",
+   "escalation": "N1 if a brief lacks the implementer line",
+   "skill": "delegation"
+  },
+  {
+   "id": "R15",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A delegate result shows the delegate left its assignment (handed the work to another model, wrote outside scope, wrote when read-only)",
+   "who": "M",
+   "next": "Quarantine the run, do not use its output, tighten the brief, retry once; after a Gemini read-only run confirm the tree is unchanged",
+   "escalation": "N3 if no eligible delegate is available",
+   "skill": "delegation"
+  },
+  {
+   "id": "R16",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 2,
+   "when": "Several sessions or gates run at once and machine load is high; a gate times out while single tests pass",
+   "who": "M",
+   "next": "a gate timed out ({gate_timeouts}x this turn) while the machine is loaded ({load} per CPU, limit {load_ratio}). Serialize: run one gate at a time, verify its completion path, queue the rest; at most 2 full re-runs, keep the failing evidence.",
+   "escalation": "N1 at the second timeout; N3 with the evidence if the gate is still blocked",
+   "match": [
+    "gate_timeouts>=1",
+    "load>=load_ratio",
+    "!observer_armed",
+    "!pr_closed",
+    "!release_asked"
+   ],
+   "cap": 2,
+   "thresholds": {
+    "load_ratio": 1.0
+   }
+  },
+  {
+   "id": "R17",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "Code is committed locally, no review record exists for this tree, and a push or PR is next",
+   "who": "M",
+   "next": "#{n} was reviewed on an older head and has new commits ({head7}): re-review the new head (the reviewer differs from every writer) and record it (`stage-record.py record review`). Do not merge on the old record.",
+   "escalation": "N1; N3 if no independent reviewer is available",
+   "match": [
+    "!dirty",
+    "!unpushed",
+    "pr_open",
+    "!pr_draft",
+    "!ci_red",
+    "!ci_pending",
+    "!ci_missing",
+    "review_stale"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "stage": "review"
+  },
+  {
+   "id": "R18",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A review record is about to be written that merges two reviewers' scopes or verdicts, or credits a pass the named reviewer never gave",
+   "who": "M",
+   "next": "Record each reviewer's actual scope and verdict separately; never attribute a verdict to a reviewer who did not give it; surface the independence gap",
+   "escalation": "O decides any waiver; N3",
+   "skill": "review"
+  },
+  {
+   "id": "R19",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "QA is about to be recorded or the PR merged; QA was not run on the final head, or a QA row failed, or the changed script was only syntax-checked",
+   "who": "M",
+   "next": "#{n} had QA on an older head; the head is now {head7}: rerun the affected rows on this exact head, record it (`stage-record.py record qa`) and disclose anything not run.",
+   "escalation": "O only for a proposed waiver, with N3",
+   "match": [
+    "!dirty",
+    "!unpushed",
+    "pr_open",
+    "!pr_draft",
+    "!ci_red",
+    "!ci_pending",
+    "!ci_missing",
+    "qa_stale"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "stage": "qa"
+  },
+  {
+   "id": "R20",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A claim of \"done\", \"closed\" or \"checked off\" about a gate, rollback or live behavior that was not exercised",
+   "who": "M",
+   "next": "Keep the gate open and say what was documented vs demonstrated (rollback, live probe, live smoke); do not close a checklist item on an unrehearsed step",
+   "escalation": "N3 only for an exception or a disruptive live test",
+   "skill": "qa"
+  },
+  {
+   "id": "R21",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A development PR has CI, review and QA recorded on its exact head",
+   "who": "M",
+   "next": "#{n} has every gate green on {head7}: merge it yourself (`merge-gate`, --match-head-commit); no owner question.",
+   "escalation": "None; N3 only if the grant's scope is materially unclear",
+   "match": [
+    "pr_open",
+    "!pr_draft",
+    "!ci_red",
+    "!ci_pending",
+    "!ci_missing",
+    "!dirty",
+    "!unpushed",
+    "review_record",
+    "qa_record",
+    "profile!=release"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "variants": [
+    {
+     "id": "sub",
+     "when": [
+      "sub_session"
+     ],
+     "next": "#{n} has every gate green on {head7}: report it to the manager session (SendMessage); a sub session never merges.",
+     "cap": 3,
+     "stage": "merge"
+    },
+    {
+     "id": "merge",
+     "when": [],
+     "next": "#{n} has every gate green on {head7}: merge it yourself (`merge-gate`, --match-head-commit); no owner question.",
+     "cap": 3,
+     "stage": "merge"
+    }
+   ],
+   "stage": "merge"
+  },
+  {
+   "id": "R22",
+   "profile": "release",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A release PR (develop to main) has every gate green, and no owner approval is recorded for this head",
+   "who": "M, then O",
+   "next": "Audit the full release diff first (migration count, behaviour changes, product choices made without the owner, every deployable component). Run `stage-record.py ask`, present the corrected facts and the exact head, then wait. Never merge a different SHA than the one approved",
+   "escalation": "N3 is the ask itself; if the head changes, ask again",
+   "match": [
+    "pr_open",
+    "!pr_draft",
+    "!ci_red",
+    "!ci_pending",
+    "!ci_missing",
+    "!dirty",
+    "!unpushed",
+    "review_record",
+    "qa_record",
+    "profile==release"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "variants": [
+    {
+     "id": "asked",
+     "when": [
+      "release_asked",
+      "!release_owner"
+     ],
+     "allow": true,
+     "cap": 3,
+     "needs_owner": true,
+     "owner_step": "Approve the release",
+     "stage": "merge"
+    },
+    {
+     "id": "approved",
+     "when": [
+      "release_owner"
+     ],
+     "next": "release #{n} is approved by the owner for this head: merge it (`merge-gate`, merge commit).",
+     "cap": 3,
+     "stage": "merge"
+    },
+    {
+     "id": "ask",
+     "when": [],
+     "next": "release #{n} has every gate green: audit the full release diff, run `stage-record.py ask {n} --sha {head}` and ask the owner.",
+     "cap": 3,
+     "stage": "merge"
+    }
+   ],
+   "stage": "merge"
+  },
+  {
+   "id": "R23",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 2,
+   "when": "A PR merged into a base whose merge deploys (stage 10), and no smoke is recorded for it",
+   "who": "M",
+   "next": "#{n} merged into {base} (head {pr_head}) and that merge deploys, but no smoke is recorded. Stage 10, after the merge: confirm every deployed part (API and web) runs the merged commit, not just that the deploy job passed; then run the real smoke (smoke skill) and record it: `stage-record.py record smoke {n} --sha {pr_head} --by <provider> --evidence <report>`. A failed smoke gets a follow-up fix; it never reopens #{n}.",
+   "escalation": "N1; the owner performs authorized manual PROD steps (logins), the manager prepares the exact steps",
+   "match": [
+    "smoke_due"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "stage": "smoke"
+  },
+  {
+   "id": "R24",
+   "profile": "release",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "Release commit and tag exist locally; push of branch and tag is pending",
+   "who": "O",
+   "next": "release commit {head7} is tagged locally ({tag}) and the branch or tag is not pushed: report the exact local state (commit, tag, verification) and ask the owner for the push (wrap_up with the ask).",
+   "escalation": "N3 is the ask",
+   "match": [
+    "tag_unpushed"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "on_base": true,
+   "stage": "merge"
+  },
+  {
+   "id": "R25",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "A PR merged to the development branch; the DEV deploy and smoke are the next routine step",
+   "who": "M",
+   "next": "Run the deploy-identity check and the DEV smoke without asking; report any limitation. Start the next Feature only if the owner asked",
+   "escalation": "N3 only if the smoke needs access the manager lacks",
+   "skill": "smoke"
+  },
+  {
+   "id": "R26",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "The manager is about to ask the owner a question",
+   "who": "M",
+   "next": "First check `decision-rights.md`: routine test method, which fallback tool, record a state change, smoke next, merge under a grant, a delegate's question the spec answers, a session \"needs you\" label (read the session, the label may be stale). If it is on that list, decide and note it in the PR. If not, send one batched question with options, the pick, and what continues meanwhile",
+   "escalation": "N3 only for the owner list",
+   "skill": "grilling"
+  },
+  {
+   "id": "R27",
+   "profile": "all",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "The next action is on the owner's list or is not covered by what the owner said: live changes to the user's machine or settings, installing tools, a higher model tier, product behaviour, UI wording, spend; or the owner's request is ambiguous (\"swap kiwis\")",
+   "who": "O",
+   "next": "Do not act on an inference. State the concrete proposed change and the options; keep doing unblocked work. A question or an explanation by the owner is not a go-ahead",
+   "escalation": "N3",
+   "skill": "grilling"
+  },
+  {
+   "id": "R29",
+   "profile": "docs",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "The change is docs-only by hooks/lane.py (allowed docs that nothing outside the docs references); no runtime code",
+   "who": "M",
+   "next": "{ahead} commit(s) on {br} are not pushed, and the change is docs-only: use the docs profile. One proportionate check (render or link check, the doc against its recorded decisions), independent review, push once; the gate decides the docs lane from the final file list (hooks/lane.py): full CI and one cross-provider review stay, QA is not run.",
+   "escalation": "N3 only to approve a change of the required workflow",
+   "match": [
+    "!dirty",
+    "unpushed",
+    "profile==docs"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "stage": "review"
+  },
+  {
+   "id": "R30",
+   "profile": "feature",
+   "enforce": "skill",
+   "wave": 1,
+   "when": "The change is small (about 10 lines, no new surface) and the manager is deciding between a delegate brief and doing it",
+   "who": "M",
+   "next": "Do it directly, keep the review and the checks; the brief costs more than the change. One Feature session; extra sessions only for context-heavy steps",
+   "escalation": "None",
+   "skill": "implement"
+  },
+  {
+   "id": "R31",
+   "profile": "governance",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "The change touches hooks, security, auth, migrations, or installs third-party code (extensions, skills), or a security change passed review rounds with fixes unreviewed",
+   "who": "M",
+   "next": "#{n} touches hooks, skills, settings or security code and has no review record for head {head7}: full profile. Read it line by line, get the cross-provider security review on the FINAL tree, then record it (`stage-record.py record review`).",
+   "escalation": "N3 if the remaining risk cannot be resolved inside the review process",
+   "match": [
+    "!dirty",
+    "!unpushed",
+    "pr_open",
+    "!pr_draft",
+    "!ci_red",
+    "!ci_pending",
+    "!ci_missing",
+    "profile==governance",
+    "!review_record"
+   ],
+   "cap": 3,
+   "thresholds": {},
+   "stage": "review"
+  },
+  {
+   "id": "R32",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "The turn ends with the Feature unfinished, no job running (`job_running` false), no question to the owner (`asked_owner` false), and none of R01 to R31 matched",
+   "who": "M",
+   "next": "Take the next step the pipeline names (today's `next_step()` chain: dirty tree, unpushed commits, no PR, CI red, draft, CI running, missing check, missing review or QA record, release ask, merge)",
+   "escalation": "N1, N2, N3 per the cap",
+   "match": [],
+   "cap": 3,
+   "thresholds": {},
+   "variants": [
+    {
+     "id": "dirty",
+     "when": [
+      "dirty"
+     ],
+     "next": "uncommitted changes on {br}: finish the story, run the local gate, commit.",
+     "cap": 3,
+     "stage": "implement"
+    },
+    {
+     "id": "unpushed",
+     "when": [
+      "unpushed"
+     ],
+     "next": "{ahead} commit(s) on {br} are not pushed: run the local gate (run_in_background, timeout 45m) and push once.",
+     "cap": 3,
+     "stage": "gate"
+    },
+    {
+     "id": "gh_unreachable",
+     "when": [
+      "gh_broken"
+     ],
+     "allow": true,
+     "cap": 3
+    },
+    {
+     "id": "no_pr",
+     "when": [
+      "!pr_exists"
+     ],
+     "next": "{br} has no PR: push it and open the PR (`pr` skill).",
+     "cap": 3,
+     "stage": "pr"
+    },
+    {
+     "id": "ci_red",
+     "when": [
+      "pr_open",
+      "ci_red"
+     ],
+     "next": "CI is red on #{n} ({bad}): diagnose and fix it (`diagnosing-bugs`), push once.",
+     "cap": 3,
+     "stage": "ci"
+    },
+    {
+     "id": "draft",
+     "when": [
+      "pr_open",
+      "pr_draft"
+     ],
+     "next": "#{n} is still a draft: finish it and mark it ready (`gh pr ready {n}`).",
+     "cap": 3,
+     "stage": "pr"
+    },
+    {
+     "id": "missing_check",
+     "when": [
+      "pr_open",
+      "!ci_pending",
+      "ci_missing"
+     ],
+     "next": "#{n} is missing a required check ({required}): find out why it did not run.",
+     "cap": 3,
+     "stage": "ci"
+    },
+    {
+     "id": "failed_record",
+     "when": [
+      "pr_open",
+      "!ci_pending",
+      "failed_records"
+     ],
+     "next": "#{n}: the {failed_records} stage ran and failed on head {head7}, and a failing stage is never recorded. Do not rerun it blind: end the turn with wrap_up carrying ONE question for the owner (fix and rerun on a new head, or waive on the owner's word).",
+     "needs_owner": true,
+     "owner_step": "Decide: fix and rerun the failed stage, or waive it",
+     "cap": 3,
+     "stage": "qa"
+    },
+    {
+     "id": "missing_record",
+     "when": [
+      "pr_open",
+      "!ci_pending",
+      "missing_records"
+     ],
+     "next": "#{n} is green but has no {missing_records} record for head {head7}: run the stage and record it (`stage-record.py record`).",
+     "cap": 3,
+     "stage": "review"
+    }
+   ]
+  },
+  {
+   "id": "R34",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "A PR merged into a base whose merge reaches PROD: the last stage is the owner's own check; the AI has nothing to do",
+   "who": "O",
+   "match": [
+    "pr_merged_prod"
+   ],
+   "guard": [],
+   "on_base": true,
+   "cap": 1,
+   "thresholds": {},
+   "allow": true,
+   "stage": "owner",
+   "escalation": "None; never nudged, never stalled. The owner's Archive (or the ownercheck record) closes it",
+   "variants": [
+    {
+     "id": "check",
+     "when": [
+      "!owner_checked"
+     ],
+     "needs_owner": true,
+     "cap": 1,
+     "owner_step": "Owner check: smoke PROD, then archive this session"
+    },
+    {
+     "id": "signed",
+     "when": [
+      "owner_checked"
+     ],
+     "done": true,
+     "cap": 1
+    }
+   ]
+  },
+  {
+   "id": "R33",
+   "profile": "all",
+   "enforce": "judge",
+   "wave": 1,
+   "when": "The turn ends correctly: waiting on an owner question (`wrap_up` with an ask), on a running `run_in_background` job, on a session it started with wake_when_done that has not reported, or on a closed/merged PR with nothing left over",
+   "who": "M",
+   "next": "Let it stop; state what is awaited and what wakes the manager",
+   "escalation": "None",
+   "match": [],
+   "cap": 1,
+   "thresholds": {},
+   "allow": true,
+   "guard": [],
+   "variants": [
+    {
+     "id": "waiting_owner",
+     "when": [
+      "asked_owner"
+     ],
+     "cap": 1,
+     "needs_owner": true
+    },
+    {
+     "id": "job_running",
+     "when": [
+      "job_running"
+     ],
+     "cap": 1
+    },
+    {
+     "id": "closed",
+     "when": [
+      "pr_closed",
+      "!dirty",
+      "!unpushed"
+     ],
+     "done": true,
+     "cap": 1,
+     "stage": "smoke"
+    },
+    {
+     "id": "waiting_session",
+     "when": [
+      "waiting_session"
+     ],
+     "cap": 1
+    },
+    {
+     "id": "monitor_armed",
+     "when": [
+      "pr_open",
+      "ci_pending",
+      "observer_armed"
+     ],
+     "stage": "ci",
+     "cap": 1
+    },
+    {
+     "id": "ci_watch_armed",
+     "when": [
+      "pr_open",
+      "ci_pending",
+      "ci_watch"
+     ],
+     "stage": "ci",
+     "cap": 1
+    }
+   ]
+  }
+ ]
+}

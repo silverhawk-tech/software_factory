@@ -1,0 +1,57 @@
+diff -ruN upstream/mattpocock/to-spec/agents/openai.yaml dev-skills/skills/to-spec/agents/openai.yaml
+--- upstream/mattpocock/to-spec/agents/openai.yaml
++++ dev-skills/skills/to-spec/agents/openai.yaml
+@@ -2,4 +2,4 @@
+   display_name: "To Spec"
+   short_description: "Turn a conversation into a spec"
+ policy:
+-  allow_implicit_invocation: false
++  allow_implicit_invocation: true
+diff -ruN upstream/mattpocock/to-spec/SKILL.md dev-skills/skills/to-spec/SKILL.md
+--- upstream/mattpocock/to-spec/SKILL.md
++++ dev-skills/skills/to-spec/SKILL.md
+@@ -1,12 +1,11 @@
+ ---
+ name: to-spec
+ description: "Turn the current conversation into a spec and publish it to the project issue tracker: no interview, just synthesis of what you've already discussed."
+-disable-model-invocation: true
+ ---
+ 
+ This skill takes the current conversation context and codebase understanding and produces a spec. Do NOT interview the user; just synthesize what you already know.
+ 
+-The issue tracker and triage label vocabulary should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
++The issue tracker should have been provided to you. If not, use the `tracker` skill.
+ 
+ ## Process
+ 
+@@ -14,9 +13,11 @@
+ 
+ 2. Sketch out the seams at which you're going to test the feature. Existing seams should be preferred to new ones. Use the highest seam possible. If new seams are needed, propose them at the highest point you can. The fewer seams across the codebase, the better - the ideal number is one.
+ 
+-Check with the user that these seams match their expectations.
++3. Write the spec using the template below.
+ 
+-3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
++4. Before publishing, put every open decision (service deviations included) plus the test-seam check to the owner in ONE batched question (`grilling` format). Include every piece of owner-supplied wording that is still missing (user-visible copy, explanations, labels): copy that arrives after the push costs an extra gate and CI run. While a decision is open, keep it in the spec as a line starting `OPEN DECISION: <question>`; once the owner answers, rewrite it as `DECIDED (owner, <date>): <answer>`. `sdlc-judge` (R28) will not let a turn end on a branch with an open one unless the turn ends on the owner question.
++
++5. Publish the spec using the `tracker` skill (or to `docs/specs/<key>.md` when there is no tracker), then call `to-tickets`.
+ 
+ <spec-template>
+ 
+@@ -44,6 +45,7 @@
+ 
+ A list of implementation decisions that were made. This can include:
+ 
++- Services chosen (database, auth, hosting, registry, email and so on): each with the rule number from the resources file (`python3 ~/.local/share/dev-skills/current/hooks/dsconfig.py get resources_file`; default `~/.config/dev-skills/dev-resources.md`) that picked it, or the deviation and why. If the local file is missing, use the backup copy as `grilling` describes. The step-1 checklist answers go in here too
+ - The modules that will be built/modified
+ - The interfaces of those modules that will be modified
+ - Technical clarifications from the developer
+@@ -66,7 +68,7 @@
+ 
+ ## Out of Scope
+ 
+-A description of the things that are out of scope for this spec.
++One line per item: what is left out, why, and when to revisit it (`<item>: <reason>; revisit when <trigger>`).
+ 
+ ## Further Notes
+ 

@@ -1,0 +1,52 @@
+diff -ruN upstream/mattpocock/retro/agents/openai.yaml dev-skills/skills/retro/agents/openai.yaml
+--- upstream/mattpocock/retro/agents/openai.yaml
++++ dev-skills/skills/retro/agents/openai.yaml
+@@ -1,5 +1,5 @@
+ interface:
+   display_name: "Retro"
+-  short_description: "Conduct a retrospective on a coding session."
++  short_description: "Retrospective on a coding session. Only when the owner asks, or says yes to the end-of-Feature question."
+ policy:
+-  allow_implicit_invocation: false
++  allow_implicit_invocation: true
+diff -ruN upstream/mattpocock/retro/SKILL.md dev-skills/skills/retro/SKILL.md
+--- upstream/mattpocock/retro/SKILL.md
++++ dev-skills/skills/retro/SKILL.md
+@@ -1,18 +1,15 @@
+ ---
+ name: retro
+-description: "Conduct a retrospective on a coding session."
+-disable-model-invocation: true
++description: "Conduct a retrospective on a coding session. Use only when the owner asks for one, or answers yes to the end-of-Feature question asked by `smoke` or `merge-gate`."
+ ---
+ 
+-The user has asked for a **retrospective**. You are suggesting improvements to the coding agent's **environment** to improve future runs.
++The owner has asked for a **retrospective** (directly, or by answering yes to the end-of-Feature question). Never start one without that yes. You are suggesting improvements to the coding agent's **environment** to improve future runs.
+ 
+ ## Steps
+ 
+-1. Call the Skill tool with `writing-for-agents` for the writing style guide.
++1. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one. Session logs are large: delegate the reading through `delegation` to a provider other than the one that managed the session (a manager misses its own habits), preferring the one with the most quota. Give it the categories and the log path only, never your own candidate list (it would only confirm it). Ask for an output file with at most 10 lesson rows, each with a log line or short quote as evidence, and read only that file. Check each row against its cited source before presenting it. Add your own findings only if labelled as the manager's. Present at most 5, as step 3 says.
+ 
+-2. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one.
+-
+-3. Look for candidates for improvement in these categories.
++2. Look for candidates for improvement in these categories.
+ 
+ - **Navigation**: how easy was it for the agent to find the right files? Are there hidden dependencies between files? Would a **navigation pointer** make it easier? _Use when_ the session took a long time to find a piece of information.
+ - **Automated checks**: are there automated checks that could catch errors the agent made? Linting, typing, tests, filesystem linters? Read the repo's own check command first (its `package.json`/build-tool `lint`/`check` scripts, its CI workflow), so a check that already exists but sits unwired or silently broken is the finding, not a reinvention. A repo with no **guardrail** (no pre-commit hook and no CI job running its lint/typecheck/test command) is itself a finding: an un-linted repo is a standing missed opportunity, not a neutral default. _Use when_ the agent made a mistake an automated check could have caught, or the repo has no guardrail at all.
+@@ -22,7 +19,7 @@
+ - **No-ops**: look for instructions in steering files that don't modify the agent's behavior. _Use when_ the steering files are large and unwieldy.
+ - **Information access**: look for opportunities to increase the agent's access to information. Teeing dev server logs, readonly access to third-party services. _Use when_ a crucial piece of information was not available to the agent.
+ 
+-4. Present these candidates to the user, in order of severity.
++3. Drop rows that repeat an existing lesson or rule. Present at most 5 findings to the user, in order of severity, as a lesson row with a home (`GLOBAL` line, `SKILL`, `HOOK`, `PROJECT`, or `DROP`). Mechanical findings default to `HOOK`. Record approved rows in the repo or `<tracker>` via `tracker`, never only in private memory.
+ 
+ ## Reference
+ 
+@@ -41,4 +38,4 @@
+ - `CLAUDE.md`/`AGENTS.md`: these files are pushed to the context window of any agent working in this repo. They should be used incredibly sparingly, usually only for **navigation pointers** to other files.
+ - `CODING_STANDARDS.md`: this file is read during review, not implementation. Add **navigation pointers** to docs folders if the standards file gets more than 1,000 lines long.
+ - Docs: use docs as references files, pointed to by other files. Look for existing docs before writing new ones.
+-- Skills: use skills for docs (since their description goes into the agent's context window), or for user-invoked commands. Follow the advice in the `writing-for-agents` skill.
++- Skills: use skills for docs (since their description goes into the agent's context window), or for user-invoked commands.

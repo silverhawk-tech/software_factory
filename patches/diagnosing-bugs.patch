@@ -1,0 +1,30 @@
+diff -ruN upstream/mattpocock/diagnosing-bugs/SKILL.md dev-skills/skills/diagnosing-bugs/SKILL.md
+--- upstream/mattpocock/diagnosing-bugs/SKILL.md
++++ dev-skills/skills/diagnosing-bugs/SKILL.md
+@@ -36,6 +36,8 @@
+ 
+ Build the right feedback loop, and the bug is 90% fixed.
+ 
++**CI-only failures:** read the failing step's annotation first; if it shows billing or spending-limit text, stop and tell the owner — otherwise make the Phase 1 loop a local reproduction.
++
+ ### Tighten the loop
+ 
+ Treat the loop as a product. Once you have _a_ loop, **tighten** it:
+@@ -50,6 +52,8 @@
+ 
+ The goal is not a clean repro but a **higher reproduction rate**. Loop the trigger 100×, parallelise, add stress, narrow timing windows, inject sleeps. A 50%-flake bug is debuggable; 1% is not, so keep raising the rate until it's debuggable.
+ 
++Log any flaky test in the project's flake log and fix the cause — never rerun it for a green check.
++
+ ### When you genuinely cannot build a loop
+ 
+ Stop and say so explicitly. List what you tried. Ask the user for: (a) access to whatever environment reproduces it, (b) a redacted captured artifact (HAR file, log dump, core dump, screen recording with timestamps), or (c) permission to add temporary production instrumentation. Do **not** proceed to hypothesise without a loop.
+@@ -127,6 +131,8 @@
+ 4. Watch it pass.
+ 5. Re-run the Phase 1 feedback loop against the original (un-minimised) scenario.
+ 
++After **3 failed fixes**, stop and question the design with the owner rather than attempting another fix.
++
+ ## Phase 6: Cleanup
+ 
+ Required before declaring done:

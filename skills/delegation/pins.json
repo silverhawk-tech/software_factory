@@ -1,0 +1,147 @@
+{
+  "_note": "Starter pins for the model-guard hook. Edit this file (or point `models` in ~/.config/dev-skills/config.json at your own copy), and keep models.md in step. Anything not under allowed is blocked.",
+  "allowed": {
+    "codex": [
+      "gpt-6.1-terra",
+      "gpt-6-luna"
+    ],
+    "agy": [
+      "gemini-helium-low",
+      "gemini-helium-medium",
+      "gemini-helium-high",
+      "gemini-4-hydrogen-low",
+      "gemini-4-hydrogen-medium",
+      "gemini-4-hydrogen-high",
+      "gemini-3.8-flash-high",
+      "gemini-3.8-flash-medium",
+      "claude-sonnet-5-5-low",
+      "claude-sonnet-5-5-medium",
+      "claude-sonnet-5-5-high",
+      "gemini-4-neon-medium",
+      "gemini-4-neon-high"
+    ],
+    "claude": [
+      "sonnet",
+      "haiku",
+      "claude-sonnet-5-5",
+      "claude-haiku-5-5"
+    ]
+  },
+  "review_tiers": {
+    "_note": "Per provider, models low to high; ids in one group are the same model (aliases, reasoning levels). Used by stage-record for single-provider review: the reviewer's group must be higher than the writer's.",
+    "claude": [["haiku", "claude-haiku-5-5"], ["sonnet", "claude-sonnet-5-5"], ["opus", "claude-opus-5-5-low", "claude-opus-5-5-medium", "claude-opus-5-5-high"]],
+    "codex": [["gpt-6-luna"], ["gpt-6.1-terra"], ["gpt-6.1-sol"], ["gpt-6-astra"]],
+    "gemini": [["gemini-3.8-flash-medium", "gemini-3.8-flash-high"], ["gemini-4-hydrogen-low", "gemini-4-hydrogen-medium", "gemini-4-hydrogen-high", "gemini-4-hydrogen-xhigh"], ["gemini-helium-low", "gemini-helium-medium", "gemini-helium-high", "gemini-helium-xhigh"], ["gemini-4-neon-medium", "gemini-4-neon-high", "gemini-4-neon-xhigh"]]
+  },
+  "ask_owner_first": [
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "gpt-6.3-astra",
+    "gemini-4-hydrogen-xhigh",
+    "gemini-helium-xhigh",
+    "gemini-4-neon-xhigh",
+    "claude-opus-5-5-low",
+    "claude-opus-5-5-medium",
+    "claude-opus-5-5-high",
+    "opus",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+    "gemini-4-carbon-high"
+  ],
+  "banned": [
+    "gemini-4-argon-low",
+    "gemini-4-argon-medium",
+    "gemini-4-argon-high",
+    "gemini-pro-orchestrator-g1-pro",
+    "gemini-pro-orchestrator-neon",
+    "gpt-5.6-terra",
+    "gpt-5.6-luna",
+    "gpt-5.6-sol"
+  ],
+  "known_not_adopted": [
+    "gemini-4-neon-low",
+    "gpt-oss-120b-medium",
+    "gemini-4-hydrogen-xhigh",
+    "gpt-6-sol",
+    "gpt-6.1-sol",
+    "gpt-6-astra",
+    "gpt-6.2-sol",
+    "gpt-6.2-astra",
+    "codex-auto-review",
+    "gemini-3.8-flash-low",
+    "gpt-reserve",
+    "gemini-4-carbon-high",
+    "gemini-4-carbon-low",
+    "gemini-4-carbon-medium",
+    "gemini-pro-orchestrator",
+    "gemini-pro-orchestrator-argon",
+    "gpt-6.3-astra"
+  ],
+  "stamp_max_age_hours": 12,
+  "official_docs": {
+    "agy": ["ai.google.dev", "antigravity.google", "deepmind.google", "developers.google.com"],
+    "codex": ["openai.com", "platform.openai.com", "developers.openai.com", "help.openai.com"],
+    "claude": ["anthropic.com", "docs.anthropic.com", "docs.claude.com", "claude.com"]
+  },
+  "families": {
+    "gpt-luna": {
+      "match": "gpt-(?P<v>\\d+(?:[.-]\\d+)*)-luna",
+      "tier": "weaker"
+    },
+    "gpt-terra": {
+      "match": "gpt-(?P<v>\\d+(?:[.-]\\d+)*)-terra",
+      "tier": "mid",
+      "current": "gpt-6.1-terra"
+    },
+    "gpt-sol": {
+      "match": "gpt-(?P<v>\\d+(?:[.-]\\d+)*)-sol",
+      "tier": "frontier",
+      "ask_first": true
+    },
+    "gpt-astra": {
+      "match": "gpt-(?P<v>\\d+(?:[.-]\\d+)*)-astra",
+      "tier": "frontier",
+      "ask_first": true
+    },
+    "gemini-flash": {
+      "match": "gemini-(?P<v>\\d+(?:[.-]\\d+)*)-flash-(?:low|medium|high|xhigh)",
+      "tier": "weaker"
+    },
+    "gemini-hydrogen": {
+      "match": "gemini-(?P<v>\\d+(?:[.-]\\d+)*)-hydrogen-(?:low|medium|high|xhigh)",
+      "tier": "mid",
+      "current": "gemini-helium-medium"
+    },
+    "gemini-neon": {
+      "match": "gemini-(?P<v>\\d+(?:[.-]\\d+)*)-neon-(?:low|medium|high|xhigh)",
+      "tier": "frontier"
+    },
+    "gemini-carbon": {
+      "match": "gemini-(?P<v>\\d+(?:[.-]\\d+)*)-carbon-(?:low|medium|high|xhigh)",
+      "tier": "frontier",
+      "ask_first": true
+    },
+    "gemini-argon": {
+      "match": "gemini-(?P<v>\\d+(?:[.-]\\d+)*)-argon-(?:low|medium|high|xhigh)",
+      "tier": "frontier",
+      "ask_first": true
+    },
+    "claude-haiku": {
+      "match": "claude-haiku-(?P<v>\\d+(?:[.-]\\d+)*)(?:-(?:low|medium|high))?",
+      "tier": "weaker"
+    },
+    "claude-sonnet": {
+      "match": "claude-sonnet-(?P<v>\\d+(?:[.-]\\d+)*)(?:-(?:low|medium|high))?",
+      "tier": "mid",
+      "current": "claude-sonnet-5-5"
+    },
+    "claude-opus": {
+      "match": "claude-opus-(?P<v>\\d+(?:[.-]\\d+)*)(?:-(?:low|medium|high))?",
+      "tier": "frontier",
+      "ask_first": true
+    }
+  },
+  "_families_note": "Family table (issue 136): `match` has a named group `v` for the version; `tier` frontier|mid|weaker; `ask_first` families never get a new id in `allowed`. check-models.sh adds a newer version with the same lists as its older one (mid: `current` moves too) and reports ids matching no family without changing anything."
+}

@@ -1,0 +1,24 @@
+name: CI
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Installer e2e
+        run: bash installer/test_e2e.sh
+      - name: Hook self-checks
+        run: for t in hooks/test_*.py; do echo "== $t"; python3 "$t"; done
+      - name: Unit tests
+        run: |
+          python3 -m unittest discover -s installer
+          python3 -m unittest discover -s services/aidlc-watch
+          python3 -m unittest discover -s skills/estimate
+          python3 -m unittest discover -s skills/retro
+          python3 skills/qa-setup/test_qa_setup.py
+      - name: Shellcheck
+        run: shellcheck install.sh bootstrap.sh installer/test_e2e.sh installer/build-release.sh

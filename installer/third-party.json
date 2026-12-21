@@ -1,0 +1,34 @@
+[
+  {
+    "name": "ponytail",
+    "marketplace": "ponytail",
+    "plugin": "ponytail@ponytail",
+    "repo": "https://github.com/DietrichGebert/ponytail",
+    "version": "5.3.3",
+    "sha": "7801d061243d7b753bad0e0b3c057cd250b11755"
+  },
+  {
+    "name": "impeccable",
+    "marketplace": "impeccable",
+    "plugin": "impeccable@impeccable",
+    "repo": "https://github.com/pbakaus/impeccable",
+    "version": "4.5.0",
+    "sha": "508d7e8955de3b3caf2d8676e85206723d41a887"
+  },
+  {
+    "name": "illuminate",
+    "marketplace": "illuminate",
+    "plugin": "illuminate@illuminate",
+    "repo": "https://github.com/johnz4021/illuminate",
+    "version": "0.5.22",
+    "sha": "a34ce99aa742ce29f257ad703af24716fd4ee0f1"
+  },
+  {
+    "name": "diagram-design",
+    "marketplace": "diagram-design",
+    "plugin": "diagram-design@diagram-design",
+    "repo": "https://github.com/cathrynlavery/diagram-design",
+    "version": "2.6.192",
+    "sha": "8a6398c954b61fd98e0a7cfbd4f384ec10e1b7d6"
+  }
+]

@@ -1,0 +1,9 @@
+{
+  "_doc": "Top-level path (a directory ending in / or one file) -> the product surfaces it reaches: web, api, worker, mail, job, cli. A shared path lists every surface that calls it. Replace the example rows; qa-setup check fails when a tracked top-level path is not covered.",
+  "paths": {
+    "frontend/": ["web"],
+    "server/": ["api", "worker", "mail", "job"],
+    "shared/": ["web", "api"],
+    "scripts/": ["cli"]
+  }
+}

@@ -1,0 +1,27 @@
+{
+  "name": "dev-skills",
+  "description": "Marketplace for the dev-skills baseline",
+  "owner": {
+    "name": "example-org"
+  },
+  "plugins": [
+    {
+      "name": "dev-skills",
+      "description": "Baseline SDLC skills: one owner skill per stage, from analyze to retro, with cross-provider review and evidence-based merge gates.",
+      "version": "1.1.1",
+      "source": "./",
+      "author": {
+        "name": "example-org"
+      }
+    },
+    {
+      "name": "manager-watch",
+      "description": "Claude Code mod: watches the manager's delegations, sub-sessions and CI; nudges when one finishes, goes quiet for 5 min or runs past 25 min (stop it, then re-delegate a smaller task); the Feature watch the manager switches on (tool `feature_watch`) sends the AI-DLC judge's next step about every 10 min while it is idle (3 nudges per row, then the owner). A band above the prompt shows what is watched (no band = off). Code only while idle.",
+      "version": "1.1.1",
+      "source": "./mods/manager-watch",
+      "author": {
+        "name": "example-org"
+      }
+    }
+  ]
+}

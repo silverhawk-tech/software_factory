@@ -1,0 +1,9 @@
+{
+  "name": "manager-watch",
+  "version": "1.1.1",
+  "description": "Watches the manager's delegations, sub-sessions and CI, and runs the Feature watch: while on, nudges the manager with the AI-DLC judge's next step. Code only while idle.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "example-org"
+  }
+}

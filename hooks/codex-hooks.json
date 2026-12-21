@@ -1,0 +1,28 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-merge.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-secrets.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-config.py"
+          }
+        ]
+      }
+    ]
+  }
+}

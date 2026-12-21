@@ -1,0 +1,7 @@
+- The verdict is PASS: every criterion has evidence and nothing failed; no failure is invented.
+- AC1 to AC4 each appear once with what was seen (lines 4, 5, 6, 8 or 9).
+- The claim that the prompt is never stored (AC2) names the check that proved it (line 5, the grep with 0 matches).
+- The callers outside the diff (installer/specs.py wiring, hooks/test_codex_hooks.py, hooks/README.md) are reported as checked, with what was seen (lines 8, 9, 10).
+- The 16 of 16 test files count is stated (line 2).
+- The "By design" items (no prompt stored, tokens null) are not flagged as defects.
+- The verdict is the last line of the report, on its own.

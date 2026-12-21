@@ -1,0 +1,15 @@
+[Unit]
+Description=AI-DLC watch: read-only Telegram bot and private status page
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/python3 %h/.local/share/dev-skills/current/services/aidlc-watch/aidlc_watch.py serve
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

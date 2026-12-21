@@ -1,0 +1,11 @@
+{
+  "name": "dev-skills",
+  "displayName": "Dev Skills",
+  "version": "1.1.1",
+  "description": "Baseline SDLC skills: one owner skill per stage, from analyze to retro, with cross-provider review and evidence-based merge gates.",
+  "category": "Developer Tools",
+  "keywords": ["skills", "sdlc", "review", "ci", "delegation"],
+  "author": { "name": "example-org" },
+  "repository": "https://github.com/example-org/dev-skills",
+  "license": "MIT"
+}
