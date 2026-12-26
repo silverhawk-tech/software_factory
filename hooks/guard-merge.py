@@ -9,10 +9,11 @@ See hooks/README.md for the full guide.
 """
 import json, os, re, shlex, subprocess, sys
 
-DEFAULT_STAGES = ("review", "qa")
+MINIMAL = "--minimal" in sys.argv[1:]
+DEFAULT_STAGES = ("review",) if MINIMAL else ("review", "qa")
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
-import projects, lane
+import projects, lane, writer
 RECORDS = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "model-guard", "stage-records.json")
 OK = ("SUCCESS", "SKIPPED", "NEUTRAL")
 START = r"(?:^|[;&|({!'\"\n`]|\$\(|(?:^|[;&|({\n])\s*(?:(?:then|do|else|if|elif|while|until)\b\s*)+)\s*(?:\w+=\S+\s+)*"  # a command position: start, after ; & | ( { ! $( a quote, then/do/else, or after VAR=x
@@ -40,7 +41,7 @@ def heredoc_spans(s):  # char ranges of heredoc bodies fed to a command that is 
     return spans
 DATA = heredoc_spans(c)
 RUN_OA = r"(?:^|[;&|(\n])\s*(?:\w+=(?:\"[^\"]*\"|'[^']*'|[^\s'\"])*\s+)*(?:(?:env|command|exec|nohup|sudo|time|nice)\s+)*(?:(?:\S*/)?(?:python3?[\d.]*|bash|sh)(?:\s+-(?![mc]\b)[A-Za-z]+(?:\s+[^-\s]\S*)??)*\s+)?\S*owner-approve\.py\b"
-if any(not any(a <= x.start() < b for a, b in DATA) for x in re.finditer(RUN_OA, c)) or re.search(r"""\bput\s*\([^)]*["']owner["']""", c):
+if any(not any(a <= x.start() < b for a, b in DATA) for x in re.finditer(RUN_OA, c)) or re.search(r"""\bwriter_approve\s*\(\s*["'][\w.-]+[/"']""", c) or re.search(r"""\bput\s*\([^)]*["']owner["']""", c):
     sys.stderr.write("guard-merge: owner approval is recorded only from the owner's own chat message; stage records are written only by stage-record.py.\n"); sys.exit(2)
 
 def block(m): sys.stderr.write("guard-merge: " + m + "\n"); sys.exit(2)
@@ -130,10 +131,11 @@ def check_merge(m):
     if ref is None: block("name the PR number: `gh pr merge <number> --squash|--merge`.")
     if repo == "" or re.search(r"[$`*?]", ref + (repo or "")) or re.search(r"(?:^|\s)(?:--repo=|-R\s*)?[\w/.-]+[$`]", re.sub(r"'[^']*'|\"(?:\\.|[^\"\\])*\"", "", text)): block("write the PR number literally, for example `gh pr merge 203 --squash --match-head-commit <full sha>`; this check reads the command text, not shell variables.")
     if re.search(r"(?:^|[;&|(\n]\s*)(?:cd|pushd|popd)\b", c[:m.start()]): block("do not `cd` before a merge (the check would read another repo); run it in place or pass -R owner/repo.")
-    view = ["pr", "view", ref] + (["-R", repo] if repo else []) + ["--json", "headRefOid,isDraft,baseRefName,state,statusCheckRollup,url"]
+    view = ["pr", "view", ref] + (["-R", repo] if repo else []) + ["--json", "headRefOid,isDraft,baseRefName,headRefName,state,statusCheckRollup,url,additions,deletions"]
     try:
         d = json.loads(gh(*view))
-        for k in ("url", "state", "isDraft", "baseRefName", "headRefOid"): d[k]
+        for k in ("url", "state", "isDraft", "baseRefName", "headRefName", "headRefOid"): d[k]
+        if not all(isinstance(d[k], str) and d[k] for k in ("url", "state", "baseRefName", "headRefName", "headRefOid")): raise ValueError("a PR field is empty")  # an empty head name must not read as "not a release"
     except Exception as e: block("cannot read PR %s (%s)" % (ref, e))
     n = d["url"].rstrip("/").split("/")[-1]
     try: policy = projects.load()
@@ -151,12 +153,13 @@ def check_merge(m):
     if miss: block("head %s: required checks not green: %s. State the exact SHA and wait for green." % (d["headRefOid"][:7], miss))
     bad = {k: v for k, v in st.items() if v not in OK}
     if bad: block("head %s: checks failing or pending: %s" % (d["headRefOid"][:7], bad))
-    rel = "release_base" in pol and d["baseRefName"] == pol["release_base"]
-    if "release_base" in pol:  # example-app: release to main = merge commit, feature = squash, never rebase
+    rel = projects.is_release(pol, d["baseRefName"], d["headRefName"])
+    if MINIMAL and rel: block("minimal cannot record owner approval, so release PR #%s is refused; the owner merges it themselves in their own terminal (or install a bigger profile)." % n)
+    if "release_base" in pol:  # example-app: release to main = merge commit, feature = squash, never rebase (a project with release_head merges everything with a merge commit: only squash of a release PR is refused)
         squash, merge = has(flags, "squash", "s"), has(flags, "merge", "m")  # also bundled short flags such as -ds
-        if has(flags, "rebase", "r"): block("rebase merges are not used; use --squash (feature) or --merge (release).")
+        if has(flags, "rebase", "r"): block("rebase merges are not used; use --merge (a merge commit), or --squash for a feature PR where the project policy has no release_head.")
         if rel and squash: block("release PR (base %s): use --merge (merge commit), never squash." % pol["release_base"])
-        if not rel and merge: block("feature PR: use --squash.")
+        if not rel and merge and "release_head" not in pol: block("feature PR: use --squash.")
     try: have = json.load(open(RECORDS)).get(d["url"].rstrip("/").split("/")[-3] + "#" + d["headRefOid"], {})
     except Exception: have = {}
     if not isinstance(have, dict): have = {}
@@ -165,7 +168,14 @@ def check_merge(m):
         u = d["url"].rstrip("/").split("/")
         if lane.pr_is_docs(u[-4] + "/" + u[-3], n, d["headRefOid"], pol.get("docs_lane")): stages = tuple(s for s in stages if s != "qa")
     lack = [s for s in stages if not isinstance(have.get(s), dict)]
-    if lack: block("head %s: no %s record for this exact commit. Run the stage, then: python3 %s/stage-record.py record <stage> %s --sha %s ... (owner waiver: ... waive). Check with: python3 %s/stage-record.py status %s" % (d["headRefOid"][:7], " or ".join(lack), HERE, n, d["headRefOid"], HERE, n))
+    if lack:
+        waive = "" if MINIMAL else " (owner waiver: ... waive)"
+        block("head %s: no %s record for this exact commit. Run the stage, then: python3 %s/stage-record.py record <stage> %s --sha %s ...%s. Check with: python3 %s/stage-record.py status %s" % (d["headRefOid"][:7], " or ".join(lack), HERE, n, d["headRefOid"], waive, HERE, n))
+    if "review" in stages:
+        if MINIMAL and isinstance(have.get("review"), dict) and have["review"].get("waived"): block("minimal cannot record owner approval, so a waived review is refused; the owner merges it themselves in their own terminal (or install a bigger profile).")
+        if not MINIMAL:
+            err = writer.merge_check(d, have.get("review"), pol)
+            if err: block(err)
     if rel and not isinstance(have.get("owner"), dict): block('release PR #%s head %s: no owner approval for this exact commit. Run stage-record.py ask %s --sha <head>, report every gate green; the owner replies "approve release #%s" in chat.' % (n, d["headRefOid"][:7], n, n))
     return "PR #%s head %s: checks green, %s recorded; %s" % (n, d["headRefOid"][:7], " and ".join(stages).replace("qa", "QA"), "owner approved this head." if rel else "development merge is the manager's call.")
 

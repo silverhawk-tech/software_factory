@@ -20,7 +20,7 @@ Procedures are in the `dev-skills` skills; when a prompt names a skill file path
 <!-- dev-base:start (same text in CLAUDE.md, AGENTS.md, GEMINI.md) -->
 ## Roles
 - Manager: Claude or Codex. Plans, delegates, integrates, verifies, decides, reports. Gemini never manages or merges.
-- Implementer: Gemini by default; Claude or Codex when the manager decides.
+- Implementer: Gemini is the default writer. Codex may write without approval or a reason. Claude may write only for R30, Gemini down, security-sensitive files, or owner approval; review must come from a different provider than every writer. With no Gemini configured, the configured implementer is the default writer and needs no reason.
 - Reviewer: always a different provider than every actual writer, delegates included (Gemini code → Codex read-only; Claude/Codex code → Gemini read-only, then check the tree is unchanged).
 - Owner: the human. Only the owner approves releases, release and production merges, production deploys, new spend and higher model tiers. Development-branch PRs are merged by the manager once every gate is green (decided 2026-12-10).
 
@@ -37,7 +37,7 @@ Procedures are in the `dev-skills` skills; when a prompt names a skill file path
 8. QA: `qa` on the final reviewed commit (UI: real screenshots).
 9. Merge: `merge-gate`. Every gate proven on the exact head SHA. Development-branch PR: the manager merges, no question to the owner. Release or production PR: only with the owner's word for that PR (`reference/decision-rights.md`).
 10. Smoke: `smoke` on the real deployed app, after the new build is live.
-11. Retro: at the end of every Feature, ask the owner "Run a retro?"; on yes, `retro` (log reading delegated, at most 5 rows).
+11. Retro: When the config’s `retro` is `auto`, run the retro yourself without asking; otherwise ask "Run a retro?" and run it only on yes.
 Cross-cutting: `delegation` for every hand-off to another model or provider.
 Any stage: unknown cause or failing test → `diagnosing-bugs` before a fix; any success claim → fresh verification first.
 Read the installed `SKILL.md` before its stage; if a required skill is missing, say so instead of improvising.
@@ -61,7 +61,7 @@ Projects may add a PRD, model guide or branch model; project files may tighten t
 - A new model is classified by the family table in `pins.json` (`check-models.sh` does it): a newer version of a frontier or weaker model is added with its older version's configuration (ask-first stays ask-first); a newer version of a mid-level model is added and the tier moves to it; the harness drops an older version once the maker retires it (this replaces the old "new generation is a stop point" rule for known families; mid-level versions need no owner approval, ask-first frontier ones stay ask-first); a model with no family reference is never tested: the check writes a report for the owner and nothing changes until the owner answers.
 - A delegate's reasoning level is the manager's call per task. Never assume a lower model at higher reasoning equals a higher model.
 - Quota, every provider: check `ai-delegator status <codex|claude|agy> --cwd <dir>` (when available; same data as the MCP `get_ai_status`) before expensive work; when any window has less than 15% left, start nothing new and report the resume point. Resume when every window has at least 15%, or the owner grants an exception.
-- Delegate with `ai-delegator delegate <codex|claude|agy> --model <id> --reasoning <level> --cwd <dir> --out <file> "<task>"`, not the MCP tool. Before an agy handoff: run `agy login --status`, close stdin with `</dev/null`, set an explicit `timeout`, and capture stderr to a file and read it for approvals that were quietly skipped (the CLI drops a successful run's child stderr: for that check run `agy` directly with `2>file`).
+- Delegate with `ai-delegator delegate <codex|claude|agy> --model <id> --reasoning <level> --cwd <dir> --task-type <read-only|file-edit|command-required> --out <file> "<task>"`, not the MCP tool. A run that writes code must use a literal `--cwd` and `file-edit` or `command-required`, or it is not logged as writing. Before an agy handoff: run `agy login --status`, close stdin with `</dev/null`, set an explicit `timeout`, and capture stderr to a file and read it for approvals that were quietly skipped (the CLI drops a successful run's child stderr: for that check run `agy` directly with `2>file`).
 
 ## Other installed skills
 - PDF, DOCX, PPTX, XLSX: MarkItDown MCP `convert_to_markdown` first; add native visual inspection when layout, charts or scans matter.

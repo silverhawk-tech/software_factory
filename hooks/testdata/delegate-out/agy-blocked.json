@@ -1,0 +1,1 @@
+{"reason":"read-only-violation","deniedActions":["edit_file"],"detail":"Delegate attempted to modify hooks/a.py during a read-only review.","guidance":"Re-run with read-only instructions and verify git status.","response":"No findings\n\nPASS\n"}

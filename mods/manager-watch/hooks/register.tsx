@@ -19,17 +19,22 @@ const joinPath = (...p: string[]) => p.join('/').replace(/\/+/g, '/')
 // Resolved once; a missing or unreadable config means the install prefix.
 let checkoutOnce: Promise<string> | undefined
 const checkout = ($: EngineInterface) => (checkoutOnce ??= resolveCheckout($))
-async function resolveCheckout($: EngineInterface): Promise<string> {
-  // $.env.get takes a literal name, so each call site spells its own; a failed read is "unset"
-  const safe = async (get: () => Promise<string | undefined>) => {
-    try {
-      return (await get()) || undefined
-    } catch {
-      return undefined
-    }
+// $.env.get takes a literal name, so each call site spells its own; a failed read is "unset"
+const safeEnv = async (get: () => Promise<string | undefined>) => {
+  try {
+    return (await get()) || undefined
+  } catch {
+    return undefined
   }
-  const home = (await safe(() => $.env.get('HOME'))) ?? (await safe(() => $.env.get('USERPROFILE'))) ?? ''
+}
+async function homeEnv($: EngineInterface) {
+  const home = (await safeEnv(() => $.env.get('HOME'))) ?? (await safeEnv(() => $.env.get('USERPROFILE'))) ?? ''
   const expandHome = (p: string) => (p === '~' ? home : p.startsWith('~/') ? `${home}/${p.slice(2)}` : p)
+
+  return { safe: safeEnv, home, expandHome }
+}
+async function resolveCheckout($: EngineInterface): Promise<string> {
+  const { safe, home, expandHome } = await homeEnv($)
   const fallback = expandHome('~/.local/share/dev-skills/current')
   // test-only override, like hooks/dsconfig.py: only with DEV_SKILLS_TEST_MODE=1 and a path under the temp dir (no ".."; a symlink cannot be seen from here).
   // An override that cannot be read means "no override", not "no config".
@@ -93,6 +98,9 @@ let isWatching = false
 let sessionCwd = ''
 let sessTimer: Timer | null = null
 let isPolling = false
+let isInboxPolling = false
+const INBOX_ID_RE = /^[A-Za-z0-9-]{1,64}$/
+const inboxQueued = new Set<string>()
 const judging = new Set<string>() // one judge run per session at a time
 // PRs this session merged itself (a successful `gh pr merge`), as "owner/repo#N": its own merges need no note.
 // The repo comes from -R only; a child whose origin cannot be told is unknown: the note is sent.
@@ -736,6 +744,115 @@ async function judgeSession($: Eng, id: string): Promise<boolean> {
   }
 }
 
+async function inboxDir($: Eng): Promise<string> {
+  const { safe, home, expandHome } = await homeEnv($)
+  const xdg = await safe(() => $.env.get('XDG_STATE_HOME'))
+  return joinPath(xdg ? expandHome(xdg) : `${home}/.local/state`, 'dev-skills', 'inbox')
+}
+
+const formatInboxMessage = (m: { id: string; text: string }) => `[inbox ${m.id}] ${m.text.replace(/\r\n|\r|\n/g, '\n> ')}`
+
+// Listener inbox (issue 197): deliver unacked messages once via $.prompt.submit, ack only when [inbox <id>] appears in a user row.
+async function pollInbox($: Eng) {
+  if (isInboxPolling) return
+  isInboxPolling = true
+  try {
+    const sid = await me($)
+    if (!sid || !INBOX_ID_RE.test(sid)) return
+    const dir = await inboxDir($)
+    const inboxPath = `${dir}/${sid}.json`
+    const ackPath = `${dir}/${sid}.ack.json`
+    let raw: string
+    try {
+      raw = await $.fs.read(inboxPath)
+    } catch {
+      return
+    }
+    let doc: unknown
+    try {
+      doc = JSON.parse(raw)
+    } catch {
+      return
+    }
+    if (!doc || typeof doc !== 'object' || Array.isArray(doc)) return
+    const rec = doc as Rec
+    if (rec.version !== 1 || rec.session_id !== sid || !Array.isArray(rec.messages)) return
+    const msgs: { id: string; text: string }[] = []
+    for (const m of rec.messages) {
+      if (!m || typeof m !== 'object' || Array.isArray(m)) return
+      const mr = m as Rec
+      if (typeof mr.id !== 'string' || !INBOX_ID_RE.test(mr.id) || typeof mr.text !== 'string') return
+      msgs.push({ id: mr.id, text: mr.text })
+    }
+    if (msgs.length === 0) return
+
+    const acked = new Set<string>()
+    try {
+      const ackDoc = JSON.parse(await $.fs.read(ackPath)) as Rec
+      if (ackDoc && ackDoc.version === 1 && ackDoc.session_id === sid && Array.isArray(ackDoc.delivered)) {
+        for (const id of ackDoc.delivered) {
+          if (typeof id === 'string' && INBOX_ID_RE.test(id)) acked.add(id)
+        }
+      }
+    } catch {
+      // missing or unreadable ack: treat as empty
+    }
+
+    const unacked = msgs.filter(m => !acked.has(m.id))
+    if (unacked.length === 0) return
+
+    let userTexts: string[] = []
+    try {
+      const rows = await $.session.messages()
+      if (Array.isArray(rows)) {
+        userTexts = rows
+          .filter((m): m is { role: string; text: string } => !!m && typeof m === 'object' && m.role === 'user' && typeof m.text === 'string')
+          .map(m => m.text)
+      }
+    } catch {
+      return
+    }
+
+    let ackChanged = false
+    for (const m of unacked) {
+      if (userTexts.some(t => t.includes(`[inbox ${m.id}]`))) {
+        acked.add(m.id)
+        inboxQueued.delete(m.id)
+        ackChanged = true
+      }
+    }
+    if (ackChanged) {
+      const seen = new Set<string>()
+      const delivered = msgs.map(m => m.id).filter(id => acked.has(id) && !seen.has(id) && !!seen.add(id))
+      try {
+        await $.fs.write(ackPath, JSON.stringify({ version: 1, session_id: sid, delivered }))
+      } catch {
+        // best effort: next tick retries
+      }
+    }
+
+    const toSend = msgs.filter(m => !acked.has(m.id) && !inboxQueued.has(m.id))
+    if (toSend.length > 0) {
+      for (const m of toSend) inboxQueued.add(m.id)
+      const text = toSend.map(formatInboxMessage).join('\n\n')
+      void $.prompt.submit({ text }).then(
+        res => {
+          if (res && typeof res === 'object' && 'drop' in res && res.drop !== undefined) {
+            for (const m of toSend) inboxQueued.delete(m.id)
+          }
+        },
+        () => {
+          for (const m of toSend) inboxQueued.delete(m.id)
+        },
+      )
+    }
+  } catch {
+    // inbox errors must never break the session timer
+  } finally {
+    isInboxPolling = false
+  }
+}
+
 // Outside the poll, so a slow judge never delays the next look at the list.
 async function judgeDue($: Eng, withSelf = true): Promise<boolean> {
   const t = await $.clock.now()
@@ -870,11 +987,34 @@ async function featureTool($: Eng, a: FeatureArgs) {
     text = `Feature watch on for ${name} (${cwd}${f.branch ? `, branch ${f.branch}` : ''}). About every 10 min, while you are idle with no job running and no question open to the owner, the judge's next step is sent to you (3 nudges per row, then the owner is told). It switches itself off when nothing is left; switch it off with action "off" when the Feature is done.`
   } else if (a.action === 'off') {
     // The manager's off means done or renamed: the Feature leaves the band. The owner's Watch off button keeps it.
-    await update($, features, l => l.filter(x => x.id !== id))
-    await update($, opened, v => v.filter(x => x !== id))
-    ciWakes.delete(id)
+    const owner = await me($)
+    const all = await read($, features)
+    const list = (xs: Feature[]) => xs.map(x => x.name).join(', ') || 'none'
+    let target: Feature | undefined
+    if (a.name?.trim()) {
+      target = all.find(x => x.id === id && (!x.owner || x.owner === owner))
+      if (!target) return { result: `feature_watch off: nothing removed. No watch named ${name} for this session (watches: ${list(all.filter(x => x.owner === owner))}).` }
+    } else {
+      const mine = all.filter(x => x.owner === owner)
+      const selfId = a.session ? undefined : (own?.id || (await readSelf($))?.id)
+      const hits = mine.filter(x =>
+        (!a.session || x.ref === a.session) &&
+        (!a.cwd || x.cwd === a.cwd) &&
+        (!a.branch || x.branch === a.branch) &&
+        (a.session || !x.ref || x.ref === selfId),
+      )
+      if (hits.length !== 1) return { result: `feature_watch off: nothing removed. ${hits.length === 0 ? `No matching watch (watches: ${list(mine)})` : `Multiple watches match (${list(hits)}); pass name, session, cwd or branch`}.` }
+      target = hits[0]
+    }
+    await update($, features, l => l.filter(x => x.id !== target.id))
+    await update($, opened, v => v.filter(x => x !== target.id))
+    ciWakes.delete(target.id)
+    const url = await openPr($, target.cwd, target.branch)
+    if (url && !(await read($, features)).some(x => x.cwd === target.cwd && x.branch === target.branch)) {
+      await drop($, i => i.id === `ci:${url}` && i.owner === owner)
+    }
     await stopWatchIfNone($)
-    text = `Feature watch off for ${name}; removed from the band.`
+    text = `Feature watch off for ${target.name}; removed from the band.`
   } else {
     text = 'feature_watch: action must be "on" or "off".'
   }
@@ -943,15 +1083,16 @@ export const register: Register = on => {
     checkoutOnce = undefined
     own = null
     isSelfWarm = false
+    inboxQueued.clear()
     await $.tool.register({
       name: 'feature_watch',
       description:
-        'Register your Feature once: switch the Feature watch on when you start a Feature (with its branch) and off when it is done. Only a session with a registered Feature is AI-DLC development: the band, the page and Telegram list it and its stage is judged on that branch and its PR. While on, about every 10 minutes, if you are idle with no background job and no question open to the owner, the AI-DLC judge sends you the exact next step (3 nudges per table row, then the owner is told); it switches itself off when nothing is left.',
+        'Register your Feature once: switch the Feature watch on when you start a Feature (with its branch) and off when it is done (without name, off removes this session\'s watch only when it is the single match on any given session, cwd or branch). Only a session with a registered Feature is AI-DLC development: the band, the page and Telegram list it and its stage is judged on that branch and its PR. While on, about every 10 minutes, if you are idle with no background job and no question open to the owner, the AI-DLC judge sends you the exact next step (3 nudges per table row, then the owner is told); it switches itself off when nothing is left.',
       inputSchema: {
         type: 'object',
         properties: {
           action: { type: 'string', enum: ['on', 'off'] },
-          name: { type: 'string', description: 'Feature name shown in the band: the title of the session that builds it, as the sidebar shows it (get_session); default the folder name' },
+          name: { type: 'string', description: 'Feature name shown in the band: the title of the session that builds it, as the sidebar shows it (get_session); default the folder name on "on". On "off", omit to match this session\'s watch by any given session, cwd or branch (removed only if exactly one matches)' },
           cwd: { type: 'string', description: 'Absolute path of the checkout or worktree the Feature is built in; default this session\'s folder' },
           session: { type: 'string', description: 'local_... id of the session that builds it, this one included (the band opens it)' },
           branch: { type: 'string', description: 'The Feature\'s git branch (its PR\'s head); the judge reads this branch and its PR even when the checkout has another branch checked out. Default: the branch checked out' },
@@ -963,8 +1104,9 @@ export const register: Register = on => {
     await startWatch($)
     lastSeen.clear()
     ownMerged.clear()
-    if (!sessTimer) sessTimer = $.clock.every(TICK, () => void pollSessions($))
+    if (!sessTimer) sessTimer = $.clock.every(TICK, () => { void pollSessions($); void pollInbox($) })
     void pollSessions($)
+    void pollInbox($)
     // A blocking call cannot outlive the process that made it.
     await drop($, i => !!i.isBlocking)
     if (!timer && (await read($, items)).length) timer = $.clock.every(TICK, () => void tick($))

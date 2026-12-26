@@ -94,11 +94,11 @@ os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
 os.makedirs(os.path.join(d, "model-guard"))
 def merge(files, rec, api_rc=0, extra=None):
     json.dump({"Other#" + SHA: rec}, open(os.path.join(d, "model-guard", "stage-records.json"), "w"))
-    json.dump({"headRefOid": SHA, "isDraft": False, "baseRefName": "master", "state": "OPEN", "statusCheckRollup": [{"name": "ci", "conclusion": "SUCCESS"}], "url": "https://github.com/example-org/Other/pull/5"}, open(os.path.join(d, "pr.json"), "w"))
+    json.dump({"headRefOid": SHA, "isDraft": False, "baseRefName": "master", "headRefName": "feat/x", "state": "OPEN", "statusCheckRollup": [{"name": "ci", "conclusion": "SUCCESS"}], "url": "https://github.com/example-org/Other/pull/5"}, open(os.path.join(d, "pr.json"), "w"))
     open(os.path.join(d, "files.txt"), "w").write("".join(json.dumps(f if isinstance(f, dict) else {"filename": f, "status": "modified"}) + "\n" for f in files))
-    env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], XDG_STATE_HOME=d, FAKE_PR=os.path.join(d, "pr.json"), FAKE_FILES=os.path.join(d, "files.txt"), FAKE_API_RC=str(api_rc))
+    env = dict({k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, PATH=d + os.pathsep + os.environ["PATH"], XDG_STATE_HOME=d, FAKE_PR=os.path.join(d, "pr.json"), FAKE_FILES=os.path.join(d, "files.txt"), FAKE_API_RC=str(api_rc))
     return subprocess.run([sys.executable, os.path.join(HERE, "guard-merge.py")], input=json.dumps({"tool_input": {"command": "gh pr merge 5 --squash --match-head-commit " + SHA}}), capture_output=True, text=True, env=env, cwd=repo).returncode
-REV = {"review": {"by": "gemini"}}
+REV = {"review": {"by": "gemini", "writer": ["codex"]}}
 check("guard-merge: docs-only PR merges with review but no qa record", merge(["docs/baseline.md"], REV) == 0)
 check("guard-merge: mixed PR still needs the qa record", merge(["docs/baseline.md", "src/app.py"], REV) == 2)
 check("guard-merge: a docs PR still needs the review record", merge(["docs/baseline.md"], {}) == 2)
@@ -110,7 +110,7 @@ check("guard-merge: a hand-written 'not required' record does not skip qa", merg
 check("guard-merge: with the qa record a mixed PR merges", merge(["src/app.py"], dict(REV, qa={"by": "codex"})) == 0)
 def status(files):
     merge(files, REV)
-    env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], XDG_STATE_HOME=d, FAKE_PR=os.path.join(d, "pr.json"), FAKE_FILES=os.path.join(d, "files.txt"), FAKE_API_RC="0")
+    env = dict({k: v for k, v in os.environ.items() if k != "CLAUDECODE"}, PATH=d + os.pathsep + os.environ["PATH"], XDG_STATE_HOME=d, FAKE_PR=os.path.join(d, "pr.json"), FAKE_FILES=os.path.join(d, "files.txt"), FAKE_API_RC="0")
     p = subprocess.run([sys.executable, os.path.join(HERE, "stage-record.py"), "status", "5"], capture_output=True, text=True, env=env, cwd=repo)
     return p.returncode, p.stdout
 rc, out = status(["docs/baseline.md"])

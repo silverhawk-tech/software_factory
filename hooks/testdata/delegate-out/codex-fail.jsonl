@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000012"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Inspecting diff.","phase":"commentary"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"0 CRITICAL, 1 HIGH, 0 MEDIUM, 0 LOW\n\n## Standards\n\n- HIGH hooks/a.py:12: unchecked input; validate it.\n\n## Spec\n\nFails AC1.\n\nWeakened tests: none\n\n## Declined to judge\n\nNone.\n\nFAIL","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":1000,"cached_input_tokens":500,"cache_write_input_tokens":0,"output_tokens":210,"reasoning_output_tokens":55}}

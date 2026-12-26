@@ -21,6 +21,7 @@ DEFAULTS = {
     },
     "trusted_owners": ["anthropics"],
     "tracker": None,
+    "retro": "ask",
 }
 
 _PATH_KEYS = ("live_checkout", "resources_file", "models", "projects_file")
@@ -118,6 +119,9 @@ def load():
         return cfg
 
     try:
+        if data.get("retro") == "auto":
+            cfg["retro"] = "auto"
+
         if "agents" in data:
             v = data["agents"]
             if isinstance(v, list) and v and all(isinstance(x, str) and x.strip() for x in v):
@@ -385,6 +389,7 @@ def _usage():
         "  python3 hooks/dsconfig.py show\n"
         "  python3 hooks/dsconfig.py review      (prints the review plan as JSON)\n"
         "  python3 hooks/dsconfig.py configure [--yes] [--dry-run]\n"
+        "  python3 hooks/dsconfig.py repos list|check|add <name> --github o/r --path <dir> --base <branch>|remove <name>|manager <name> on|off\n"
     )
 
 
@@ -422,6 +427,9 @@ def main(argv=None):
         elif val is not None:
             print(val)
         return 0
+    if cmd == "repos":  # station listener repo registry (issue 179); add/remove/manager are owner-only (guard-config.py)
+        import stationrepos
+        return stationrepos.main(args[1:])
     if cmd == "configure":
         yes = False
         dry_run = False

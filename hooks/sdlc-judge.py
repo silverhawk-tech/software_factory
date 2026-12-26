@@ -303,6 +303,8 @@ def in_proc_cmdlines(needle):
             except OSError: pass
     return False
 
+def state_rel(br): return ".aidlc/" + br.replace("/", "-") + ".json"  # shared by assign() and Facts.git()
+
 class Facts:
     def __init__(self, rows, now, extra, sr, top=None, br=None, checked=True):
         # checked: br is the branch checked out in top. A registered Feature's branch (--branch) may not be: its facts come from the branch and its PR, never from the worktree.
@@ -317,22 +319,27 @@ class Facts:
         v = self[k]; self.used[k] = v if isinstance(v, (int, float, bool)) else str(v)[:80]; return v
     def git(self):
         if "_git" not in self.c:
-            top = self.top
-            _, dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"], top) if self.checked else (0, "")
-            staged_only = bool(dirty) and sh(["git", "diff", "--quiet"], top)[0] == 0  # every change is staged: the gate is committing them (its pre-commit run takes minutes), not the story being built
+            top, sf = self.top, state_rel(self.br)
+            excl = ["--", ".", ":(top,exclude,literal)" + sf]  # assign() writes the next step here; any other change still counts
+            _, dirty = sh(["git", "status", "--porcelain", "--untracked-files=no"] + excl, top) if self.checked else (0, "")
+            staged_only = bool(dirty) and sh(["git", "diff", "--quiet"] + excl, top)[0] == 0  # every change is staged: the gate is committing them (its pre-commit run takes minutes), not the story being built
             rc, ahead = sh(["git", "rev-list", "--count", "@{u}..HEAD" if self.checked else "origin/%s..refs/heads/%s" % (self.br, self.br)], top)
             hrc, head = sh(["git", "rev-parse", "HEAD" if self.checked else "refs/heads/%s" % self.br], top)
             if hrc: head = ""  # a registered branch deleted after its merge: its head is the PR's
             if not self.checked and not rc and ahead.strip() == "0":  # nothing unpushed: the pushed branch is the head; a local ref left behind is stale
                 orc, oh = sh(["git", "rev-parse", "refs/remotes/origin/%s" % self.br], top)
                 if not orc: head = oh
-            try: g = subprocess.run(["gh", "pr", "view", self.br, "--json", "number,state,isDraft,baseRefName,headRefOid,url,statusCheckRollup,mergeable"], cwd=top, capture_output=True, text=True, timeout=30)
+            try: g = subprocess.run(["gh", "pr", "view", self.br, "--json", "number,state,isDraft,baseRefName,headRefName,headRefOid,url,statusCheckRollup,mergeable"], cwd=top, capture_output=True, text=True, timeout=30)
             except (OSError, subprocess.TimeoutExpired): g = None
             broken = g is None or bool(g.returncode and "no pull requests found" not in g.stderr)  # gh offline, no remote, logged out
             try: pr = json.loads(g.stdout) if g and g.returncode == 0 else None
             except ValueError: pr, broken = None, True
             if pr and not head: head = pr["headRefOid"]
             if pr and rc: ahead = "0" if head == pr["headRefOid"] else "some"; rc = 0  # no upstream: compare with the PR head
+            if pr and pr["state"] != "OPEN" and ahead != "0":  # state-only local commits after close/merge must not block R33.closed or R34
+                rng = "%s..%s" % (pr["headRefOid"], "HEAD" if self.checked else "refs/heads/" + self.br)
+                lrc, paths = sh(["git", "log", "--format=", "--name-only", "--no-renames", "--diff-merges=separate", rng], top)
+                if lrc == 0 and paths and all(p == sf for p in paths.splitlines() if p): ahead, rc, head = "0", 0, pr["headRefOid"]
             self.c["_git"] = dict(dirty=bool(dirty), staged_only=staged_only, rc=rc, ahead=ahead, head=head, pr=pr, broken=broken)
         return self.c["_git"]
     def ci(self):
@@ -383,7 +390,7 @@ def _tag(f):  # a version tag on HEAD that the remote does not have
 
 def _profile(f):
     pr = f.git()["pr"]
-    if pr and f.sr.RELEASE.get(pr["url"].rstrip("/").split("/")[-3]) == pr["baseRefName"] or _tag(f): return "release"
+    if pr and f.sr.projects.is_release(f.sr._POLICY.get(pr["url"].rstrip("/").split("/")[-3], {}), pr["baseRefName"], pr.get("headRefName")) or _tag(f): return "release"
     fs = f.files()
     if f.docs_only(): return "docs"
     if any(re.search(r"(^|/)(hooks|skills|mods|migrations?|auth)(/|$)|(^|/)settings[^/]*\.json$", x) for x in fs): return "governance"
@@ -434,14 +441,14 @@ def _denied(f):  # R01: an error result in the turn's last batch of tool results
         if b.get("is_error") is True and DENIAL.search(text): return calls.get(str(b.get("tool_use_id")), "a tool call")
     return ""
 
-ANCHOR = re.compile(r"\bgit\b(?:\s+(?:-C\s+(?:'[^']*'|\"[^\"]*\"|\S+)|-c\s+\S+|--[\w-]+(?:=\S+)?))*\s+(?:status|log|fetch|rev-parse|diff|branch|worktree)\b|\bgh\s+(?:pr\s+(?:view|checks|status)|run\b)|STATE\.md")
-def _unanchored(f):  # R02: a compaction, and no live re-check (git or gh state, the session list, STATE.md) since
+ANCHOR = re.compile(r"\bgit\b(?:\s+(?:-C\s+(?:'[^']*'|\"[^\"]*\"|\S+)|-c\s+\S+|--[\w-]+(?:=\S+)?))*\s+(?:status|log|fetch|rev-parse|diff|branch|worktree)\b|\bgh\s+(?:pr\s+(?:view|checks|status)|run\b)")
+def _unanchored(f):  # R02: a compaction, and no live re-check (git or gh state, the session list) since
     cut = max((n for n, r in enumerate(f.rows) if r.get("type") == "system" and r.get("subtype") == "compact_boundary"), default=None)
     if cut is None: return False
     for r in f.rows[cut + 1:]:
         for b in blocks(r, "tool_use"):
             i = b.get("input") if isinstance(b.get("input"), dict) else {}
-            if ANCHOR.search(str(i.get("command", ""))) or str(b.get("name", "")).endswith(("list_sessions", "get_session", "ci_status")) or str(i.get("file_path", "")).endswith("STATE.md"): return False
+            if ANCHOR.search(str(i.get("command", ""))) or str(b.get("name", "")).endswith(("list_sessions", "get_session", "ci_status")): return False
     return True
 
 def _said_queued(f):  # R08: the manager's last words this turn call CI queued, and it did not look at the runs after saying so
@@ -603,7 +610,7 @@ def audit(**line):
 
 def assign(top, br, d, create):  # v1.0.9: the step the judge just found goes into the Feature's state file (.aidlc/<branch>.json) up front; only `next` is touched, never fails the judge. shortcut: the Stop hook only refreshes a file that exists (it cannot tell a registered Feature), upgrade if a Feature without --check or a record needs one
     try:
-        path = os.path.join(top, ".aidlc", br.replace("/", "-") + ".json")
+        path = os.path.join(top, state_rel(br))
         os.makedirs(os.path.dirname(path), exist_ok=True)
         fd = os.open(os.path.dirname(path), os.O_RDONLY)
         try:
@@ -662,21 +669,31 @@ def unregistered(h, reg, last):  # R00: the session's own checkout is on a Featu
     return {"row": "R00", "step": "unregistered", "allow": False, "done": False, "cap": 3, "stage": last["stage"], "needs_owner": False, "owner_step": None, "facts": {"branch": cur, "registered": reg[0] if reg else None}, "br": cur, "head": head,
             "next": "this session works on Feature branch %s with an open PR but never registered it%s, so the owner's band, page and Telegram do not see it. Call mcp__manager-watch__feature_watch with action \"on\", branch \"%s\", cwd \"%s\", your session id as session, and the session title as name; register again for each new branch." % (cur, again, cur, top)}
 
-def registered(path):  # (branch, cwd) of the last feature_watch call if action == "on", else None. Reads the whole transcript: tail() would lose an old registration.
-    reg = None
+def registered(path):  # (branch, cwd, name, session) of the last feature_watch call if action == "on", else None. Reads the whole transcript: tail() would lose an old registration.
+    reg, uses, refused = None, [], set()
     try:
         for l in open(path):
             if "feature_watch" not in l: continue
             try: r = json.loads(l)
             except ValueError: continue
-            for b in blocks(r, "tool_use") if isinstance(r, dict) else []:
-                if b.get("name") != "mcp__manager-watch__feature_watch": continue
-                i = b.get("input") or {}
-                if i.get("action") == "on" and isinstance(i.get("branch"), str) and i["branch"]:
-                    reg = (i["branch"], i.get("cwd") if isinstance(i.get("cwd"), str) else None, i.get("name"))
-                elif i.get("action") == "off" and reg:  # clears only the Feature it names (branch, cwd or name); an off naming nothing clears the one registered
-                    named = [(k, i[k]) for k in ("branch", "cwd", "name") if i.get(k)]
-                    if not named or all(v == reg[("branch", "cwd", "name").index(k)] for k, v in named): reg = None
+            if not isinstance(r, dict): continue
+            uses.extend((b, r.get("cwd") if isinstance(r.get("cwd"), str) else None) for b in blocks(r, "tool_use") if b.get("name") == "mcp__manager-watch__feature_watch")
+            for b in blocks(r, "tool_result"):
+                c = b.get("content")
+                text = c if isinstance(c, str) else " ".join(x.get("text", "") for x in c if isinstance(x, dict)) if isinstance(c, list) else ""
+                if b.get("tool_use_id") and "feature_watch off: nothing removed" in text: refused.add(b["tool_use_id"])
+        for b, rcwd in uses:
+            i = b.get("input") or {}
+            if i.get("action") == "on" and isinstance(i.get("branch"), str) and i["branch"]:
+                cwd = i.get("cwd") if isinstance(i.get("cwd"), str) else None
+                base = cwd or rcwd
+                name = i.get("name") or (os.path.basename(base.rstrip("/")) if base else None) or None  # default to folder name, as the mod does
+                reg = (i["branch"], cwd, name, i.get("session") if isinstance(i.get("session"), str) else None)
+            elif i.get("action") == "off" and reg and b.get("id") not in refused:  # with name, match name only; without, compare branch/cwd/session; a refused off keeps it
+                nm = i.get("name") if isinstance(i.get("name"), str) else ""
+                if nm.strip():
+                    if nm.strip() == reg[2]: reg = None
+                elif all(i[k] == reg[n] for n, k in enumerate(("branch", "cwd", "name", "session")) if k != "name" and i.get(k) and (k != "session" or reg[n])): reg = None
     except OSError: pass
     return reg
 

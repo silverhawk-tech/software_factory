@@ -54,6 +54,12 @@ try:
     got["agents"].append("mutated")
     check("load() returns a fresh copy", dsconfig.load(), dsconfig.DEFAULTS)
 
+    for value, expected in (("auto", "auto"), ("ask", "ask"), ("invalid", "ask"), (None, "ask")):
+        config = os.path.join(tmp, "retro.json")
+        with open(config, "w") as f:
+            json.dump({"retro": value}, f)
+        check("retro CLI " + str(value), run_cli(["get", "retro"], config).stdout.strip(), expected)
+
     # 2a. Unreadable: directory in place of file
     dir_as_file = os.path.join(tmp, "dir-config.json")
     os.makedirs(dir_as_file)

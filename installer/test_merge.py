@@ -72,7 +72,7 @@ class TestMerge(unittest.TestCase):
             for entry in group
             for h in entry.get("hooks", [])
         ]
-        self.assertEqual(len(commands), 20)
+        self.assertEqual(len(commands), 21)
         for cmd in commands:
             self.assertIn(self.prefix + "/", cmd)
             self.assertNotIn("{{DS}}", cmd)
@@ -310,7 +310,7 @@ class TestMerge(unittest.TestCase):
             for entry in group
             for h in entry.get("hooks", [])
         ]
-        self.assertEqual(len(cmds), 20)
+        self.assertEqual(len(cmds), 21)
         for cmd in cmds:
             tokens = shlex.split(cmd)
             self.assertGreaterEqual(len(tokens), 2)
@@ -462,10 +462,10 @@ class TestLegacyMigrationRemoveAndRedaction(unittest.TestCase):
         managed_cmds = [c for c in all_cmds if self.prefix + "/" in c]
         legacy_cmds = [c for c in all_cmds if legacy_dir in c]
 
-        self.assertEqual(len(managed_cmds), 20)
+        self.assertEqual(len(managed_cmds), 21)
         self.assertEqual(len(legacy_cmds), 0)
         self.assertIn("python3 /somewhere/else/hooks/other.py", all_cmds)
-        self.assertEqual(len(all_cmds), 21)
+        self.assertEqual(len(all_cmds), 22)
 
         bytes_after_first = target.read_bytes()
         res2 = run_merge(target, self.prefix)

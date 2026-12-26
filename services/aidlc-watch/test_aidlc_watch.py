@@ -553,5 +553,18 @@ class NoOwnerStrings(unittest.TestCase):
         self.assertIn('ExecStart=/usr/bin/python3 %h/.local/share/dev-skills/current/', unit)
 
 
+class AutoRetroWordingTest(unittest.TestCase):
+    def test_delegate_auto_and_other_modes(self):
+        row = {'id': 'a', 'title': 'delegate #42', 'mark': 'Done', 'judged': True, 'stage': 'merge'}
+        self.assertIn('the job archives it, or says why it stays open', watch.render_text([row], mode='auto'))
+        self.assertIn('archive it in the Claude app', watch.render_text([row], mode='ask'))
+        row['title'] = 'other session'
+        self.assertIn('archive it in the Claude app', watch.render_text([row], mode='auto'))
+
+    def test_closing_done_uses_next(self):
+        row = {'id': 'station:closing:1', 'title': 'job', 'mark': 'Done', 'judged': True, 'stage': 'merge', 'next': 'archived'}
+        self.assertIn('archived', watch.render_text([row], mode='ask'))
+        self.assertIn('archived', watch.diff_events({'station:closing:1': ('merge', False)}, [row], mode='ask')[0])
+
 if __name__ == '__main__':
     unittest.main()

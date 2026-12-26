@@ -1,0 +1,1 @@
+{"conversation_id":"00000000-0000-0000-0000-000000000004","status":"SUCCESS","response":"No findings\n\n## Standards\n\nAll files inspected and look clean.\n","duration_seconds":9.5,"num_turns":1,"usage":{"input_tokens":800,"output_tokens":120,"thinking_tokens":60,"cache_read_tokens":300,"total_tokens":920}}

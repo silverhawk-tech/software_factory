@@ -23,6 +23,16 @@ def check(name, got, want):
     failed += got != want
     print("PASS" if got == want else "FAIL", name, "expected", want, "got", got)
 
+run({"tool_name": "Bash", "tool_input": {"command": "echo ok;# note; codex exec -s workspace-write x"}, "tool_response": "PASS"})
+check("comment hides delegation", len(rows()), 0)
+run({"tool_name": "Bash", "tool_input": {"command": "# note\ncodex exec -s workspace-write x"}, "tool_response": "PASS"})
+check("comment line preserves delegation", len(rows()), 1)
+os.remove(LOG)
+before = len(rows())
+run({"tool_name": "Bash", "tool_input": {"command": "echo ok # note\ncodex exec -o /tmp/result 'review'"}, "tool_response": "PASS"})
+check("inline comment preserves next delegation", len(rows()), before + 1)
+os.remove(LOG)
+
 p1 = run({
     "tool_name": "mcp__ai-delegator__delegate_agy",
     "cwd": "/home/user/my-repo",

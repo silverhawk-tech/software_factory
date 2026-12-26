@@ -6,6 +6,7 @@ Snapshots live in $CLAUDE_CONFIG_DIR/manager-watch/status/<writer>.json.
 import getpass
 import hmac
 import html
+import importlib.util
 import json
 import math
 import os
@@ -105,8 +106,27 @@ def tiles(sessions):
             ('In progress', sum(not s.get('stalled') and mark_of(s) == 'In progress' for s in sessions))]
 
 
-def render_text(sessions):
+def retro_mode():
+    try:
+        spec = importlib.util.spec_from_file_location('dsconfig', Path(__file__).resolve().parents[2] / 'hooks' / 'dsconfig.py')
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module.load().get('retro', 'ask')
+    except Exception:
+        return 'ask'
+
+
+def archive_step(s, mode):
+    if s.get('id', '').startswith('station:closing:'):
+        return step_of(s) or s.get('next') or 'archived'
+    if mode == 'auto' and re.fullmatch(r'delegate #\d+', s.get('title') or ''):
+        return 'the job archives it, or says why it stays open'
+    return None
+
+
+def render_text(sessions, mode=None):
     # Telegram HTML (parse_mode HTML), as the mockup: bold heading and groups, the step italic under its title.
+    mode = retro_mode() if mode is None else mode
     e = html.escape
     lines = [f'<b>{e(heading(sessions))}</b>']
     for group in ('Needs you', 'In progress', 'Done'):
@@ -116,9 +136,9 @@ def render_text(sessions):
         for s in rows:
             title = e(s.get('feature') or s.get('title') or s['id'])
             if group == 'Done':
-                lines.append(f'{title} · archive it in the Claude app')
+                lines.append(f"{title} · {e(archive_step(s, mode) or 'archive it in the Claude app')}")
             else:
-                lines.append(f"{title} · {e(label(s.get('stage')))}" + (f"\n<i>{e(step_of(s) or 'waiting for the owner')}</i>" if group == 'Needs you' else ''))
+                lines.append(f"{title} · {e(label(s.get('stage')))}" + (f"\n<i>{e(step_of(s) or 'waiting for the owner')}</i>" if group == 'Needs you' or s['id'].startswith('station:closing:') else ''))
     text = '\n'.join(lines)
     units = lambda t: len(t.encode('utf-16-le')) // 2  # Telegram's limit is in UTF-16 units; raw HTML is never shorter than what it shows
     while units(text) > 4000 and len(lines) > 1:  # too long for one message: drop whole rows (each one balanced), so no tag is ever cut
@@ -173,7 +193,8 @@ def pr_line(pr):
     return f' · PR {pr[1]}\n{pr[2]}' if pr and pr[1] and pr[2] else ''
 
 
-def diff_events(last, sessions, pr_of=None, done_sent=None):
+def diff_events(last, sessions, pr_of=None, done_sent=None, mode=None):
+    mode = retro_mode() if mode is None else mode
     events = []
     # Only judged views (a Feature watch on) are remembered, and only a stage move or reaching Done pushes. A session missing from one read (its file half-written) keeps its last state. shortcut: state is in memory; a restart re-learns it on the first poll without pushing.
     # A line names the repo, the Feature (with its issue number) and the PR with its link, so it reads without opening the session. A backward move says why (the judge's next step). Done goes out once per Feature, not on every idle.
@@ -202,7 +223,7 @@ def diff_events(last, sessions, pr_of=None, done_sent=None):
                 if key in done_sent:
                     continue
                 done_sent.add(key)
-            events.append(f"{head}: done{pr_line(pr)}\nArchive the session in the Claude app.")
+            events.append(f"{head}: done{pr_line(pr)}\n{archive_step(s, mode) or 'Archive the session in the Claude app.'}")
         elif previous[0] != state[0]:
             if done_sent is not None and done_key(s) not in done_now:
                 done_sent.discard(done_key(s))  # a real stage move re-arms done; a Done/idle flap does not

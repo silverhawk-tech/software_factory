@@ -7,7 +7,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 usage() {
   cat <<'EOF'
 Usage:
-  DS_REPO=<local dir> [DS_HOME=..] [CLAUDE_CONFIG_DIR=..] [CLAUDE_BIN=claude] [CODEX_HOME=..] [CODEX_BIN=codex] [AGY_BIN=agy] ./install.sh [--dry-run] [--yes] [--profile core|standard|full|public] [--agents claude[,codex][,gemini]] [--replace-marketplace] [--install-tools] [--instructions] [--with mcp:markitdown,mcp:firecrawl,mcp:ai-delegator,permissions-deny,third-party,aidlc-watch] [--delegator-path DIR] [--ci-master-path DIR] [--ci-starter DIR] [--upgrade]
+  DS_REPO=<local dir> [DS_HOME=..] [CLAUDE_CONFIG_DIR=..] [CLAUDE_BIN=claude] [CODEX_HOME=..] [CODEX_BIN=codex] [AGY_BIN=agy] ./install.sh [--dry-run] [--yes] [--profile minimal|core|standard|full|public] [--agents claude[,codex][,gemini]] [--replace-marketplace] [--install-tools] [--instructions] [--with mcp:markitdown,mcp:firecrawl,mcp:ai-delegator,permissions-deny,third-party,aidlc-watch] [--delegator-path DIR] [--ci-master-path DIR] [--ci-starter DIR] [--upgrade]
   [DS_HOME=..] [CLAUDE_CONFIG_DIR=..] [CLAUDE_BIN=claude] [CODEX_HOME=..] [CODEX_BIN=codex] [AGY_BIN=agy] ./install.sh --uninstall [--purge] [--remove-config] [--dry-run] [--yes]
   [DS_HOME=..] ./install.sh --status
   [DS_HOME=..] ./install.sh --prune [--keep N] [--dry-run] [--yes]
@@ -45,7 +45,7 @@ print_prereqs() {
   local row name req _scope
   for row in "${PREREQS[@]}"; do
     IFS='|' read -r name req _scope <<< "$row"
-    [[ "$PROFILE" == "public" && "$name" == "gh" ]] && continue # the public profile installs from a release tarball, no GitHub login
+    [[ ( "$PROFILE" == "public" || "$PROFILE" == "minimal" ) && "$name" == "gh" ]] && continue # public and minimal do not need gh to install
     printf '%s\t%s\n' "$name" "$req"
   done
 }
@@ -263,13 +263,23 @@ if [[ "$PURGE" -eq 1 && "$UNINSTALL" -eq 0 ]]; then
   exit 2
 fi
 
-if [[ "$PROFILE" != "core" && "$PROFILE" != "standard" && "$PROFILE" != "full" && "$PROFILE" != "public" ]]; then
-  err "unsupported profile '$PROFILE' (expected 'core', 'standard', 'full' or 'public')"
+if [[ "$PROFILE" != "minimal" && "$PROFILE" != "core" && "$PROFILE" != "standard" && "$PROFILE" != "full" && "$PROFILE" != "public" ]]; then
+  err "unsupported profile '$PROFILE' (expected 'minimal', 'core', 'standard', 'full' or 'public')"
   exit 2
 fi
 if [[ "$PRINT_PREREQS" -eq 1 ]]; then
   print_prereqs
   exit 0
+fi
+_EARLY_DS_HOME="$(expand_path "${DS_HOME:-$HOME/.local/share/dev-skills}")"
+REC_PROFILE=""
+REC_AGENTS_LIST=""
+if [[ -f "$_EARLY_DS_HOME/install.json" ]]; then
+  REC_PROFILE="$(python3 -c 'import json, sys; v=json.load(open(sys.argv[1], encoding="utf-8")).get("profile",""); print(v if isinstance(v,str) else "")' "$_EARLY_DS_HOME/install.json" 2>/dev/null || true)"
+  REC_AGENTS_LIST="$(python3 -c 'import json, sys; print(",".join(a for a in json.load(open(sys.argv[1], encoding="utf-8")).get("agents", []) if a in ("claude", "codex", "gemini")))' "$_EARLY_DS_HOME/install.json" 2>/dev/null || true)"
+fi
+if [[ "$PROFILE_GIVEN" -eq 0 && "$UNINSTALL" -eq 0 && "$STATUS" -eq 0 && "$CONFIGURE" -eq 0 && "$PRUNE" -eq 0 && "$REC_PROFILE" == "minimal" ]]; then
+  PROFILE="minimal"
 fi
 MANAGER_WATCH=0
 # uninstall keeps ~/.config/dev-skills (config.json and the model pins file it names) unless --remove-config asks for full removal
@@ -308,6 +318,28 @@ PYEOF
 if [[ "$PROFILE_GIVEN" -eq 1 && ( "$UNINSTALL" -eq 1 || "$STATUS" -eq 1 || "$CONFIGURE" -eq 1 || "$PRUNE" -eq 1 ) ]]; then
   err "--profile $PROFILE goes with an install or --upgrade"
   exit 2
+fi
+if [[ "$PROFILE" == "minimal" ]]; then
+  if [[ -n "$WITH" || "$INSTRUCTIONS" -eq 1 || -n "$DELEGATOR_PATH" || -n "$CI_MASTER_PATH" ]]; then
+    err "--profile minimal does not accept --with, --instructions, --delegator-path or --ci-master-path"
+    exit 2
+  fi
+fi
+CLAUDE_SECTION="claude"
+CODEX_SECTION="codex"
+if [[ "$PROFILE" == "minimal" ]]; then
+  CLAUDE_SECTION="claude-minimal"
+  CODEX_SECTION="codex-minimal"
+fi
+SWITCHING_MINIMAL=0
+SWITCHING_TO_MINIMAL=0
+if [[ -n "$REC_PROFILE" && "$UNINSTALL" -eq 0 && "$STATUS" -eq 0 && "$CONFIGURE" -eq 0 && "$PRUNE" -eq 0 ]]; then
+  if [[ "$REC_PROFILE" != "minimal" && "$PROFILE" == "minimal" ]]; then
+    SWITCHING_MINIMAL=1
+    SWITCHING_TO_MINIMAL=1
+  elif [[ "$REC_PROFILE" == "minimal" && "$PROFILE" != "minimal" ]]; then
+    SWITCHING_MINIMAL=1
+  fi
 fi
 if [[ "$PROFILE" == "standard" || "$PROFILE" == "full" || "$PROFILE" == "station" || "$PROFILE" == "public" ]]; then
   MANAGER_WATCH=1 # standard and up: the manager-watch mod, and the instruction-file blocks
@@ -368,12 +400,21 @@ if [[ "$KEEP" != "1" && "$PRUNE" -eq 0 ]]; then
   exit 2
 fi
 
-# An upgrade keeps the agents the install was made for unless --agents says otherwise
-if [[ "$UPGRADE" -eq 1 && "$AGENTS_EXPLICIT" -eq 0 && -f "$(expand_path "${DS_HOME:-$HOME/.local/share/dev-skills}")/install.json" ]]; then
-  rec_agents="$(python3 -c 'import json, sys; print(",".join(a for a in json.load(open(sys.argv[1], encoding="utf-8")).get("agents", []) if a in ("claude", "codex", "gemini")))' "$(expand_path "${DS_HOME:-$HOME/.local/share/dev-skills}")/install.json" 2>/dev/null || true)"
-  if [[ -n "$rec_agents" ]]; then
-    AGENTS="$rec_agents"
-  fi
+# An upgrade or minimal profile switch keeps the agents the install was made for unless --agents says otherwise
+if [[ ( "$UPGRADE" -eq 1 || "$SWITCHING_MINIMAL" -eq 1 ) && "$AGENTS_EXPLICIT" -eq 0 && -n "$REC_AGENTS_LIST" ]]; then
+  AGENTS="$REC_AGENTS_LIST"
+fi
+if [[ "$SWITCHING_MINIMAL" -eq 1 && "$AGENTS_EXPLICIT" -eq 1 && -n "$REC_AGENTS_LIST" ]]; then
+  IFS=',' read -r -a _REC_AGENT_ITEMS <<< "$REC_AGENTS_LIST"
+  for _rec_agent in "${_REC_AGENT_ITEMS[@]}"; do
+    case ",$AGENTS," in
+      *",$_rec_agent,"*) ;;
+      *)
+        err "switching profile between '$REC_PROFILE' and '$PROFILE' must include previously installed agent '$_rec_agent' (otherwise it keeps the old hooks); pass --agents including '$_rec_agent'"
+        exit 2
+        ;;
+    esac
+  done
 fi
 
 AGENT_CLAUDE=0
@@ -651,6 +692,109 @@ print("present" if any(isinstance(i, dict) and i.get("name") == "dev-skills" for
 ' "$list_json"
 }
 
+TMP_DIR=""
+SRC_TMP=""
+PREV_CURRENT="" # the version this run moved `current` away from; put back if the run fails
+SNAPSHOT_RUN_DIR=""
+SNAPSHOT_DIR=""
+SNAPSHOT_TAKEN=0
+SNAPSHOT_SRCS=()
+SNAPSHOT_DSTS=()
+
+# shellcheck disable=SC2329
+cleanup() {
+  local rc=$? i src dst
+  if [[ "$rc" -ne 0 && -n "$PREV_CURRENT" && -d "$DS_HOME/$PREV_CURRENT" ]]; then
+    { ln -sfn "$PREV_CURRENT" "$DS_HOME/current.tmp" && mv -T "$DS_HOME/current.tmp" "$DS_HOME/current" \
+      && printf 'note: the install failed; current is back on %s\n' "$PREV_CURRENT" >&2; } || true
+  fi
+  if [[ "$SNAPSHOT_TAKEN" -eq 1 && -d "$DS_HOME/backups" ]]; then
+    for i in "${!SNAPSHOT_DSTS[@]}"; do
+      src="${SNAPSHOT_SRCS[$i]}"
+      dst="${SNAPSHOT_DSTS[$i]}"
+      if [[ -f "$dst" && -f "$src" ]] && cmp -s -- "$dst" "$src"; then
+        rm -f -- "$dst" || true
+      fi
+    done
+    if [[ -n "$SNAPSHOT_RUN_DIR" && -d "$SNAPSHOT_RUN_DIR" ]]; then
+      find "$SNAPSHOT_RUN_DIR" -depth -type d -empty -delete 2>/dev/null || true
+    fi
+    # leave no empty backups dir behind when this run made it and nothing stayed (e.g. refused uninstall, test G-f)
+    rmdir "$DS_HOME/backups" 2>/dev/null || true
+    if [[ -d "$DS_HOME/backups" ]]; then
+      local chmod_ok=1
+      find "$DS_HOME/backups/" -type d -exec chmod 700 {} + 2>/dev/null || chmod_ok=0
+      find "$DS_HOME/backups/" -type f -exec chmod 600 {} + 2>/dev/null || chmod_ok=0
+      if [[ "$chmod_ok" -eq 0 ]]; then
+        printf 'warning: could not tighten permissions under %s\n' "$DS_HOME/backups" >&2
+      fi
+    fi
+  fi
+  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
+    rm -rf "$TMP_DIR"
+  fi
+  if [[ -n "$SRC_TMP" && -d "$SRC_TMP" ]]; then
+    rm -rf "$SRC_TMP"
+  fi
+}
+trap cleanup EXIT
+
+snapshot_before() {
+  local mode="$1" # "install" or "uninstall"
+  local claude_on="$2" claude_dir="$3"
+  local codex_on="$4" codex_dir="$5"
+  local gemini_on="$6" gemini_home="$7"
+  local suffix=""
+  [[ "$mode" == "uninstall" ]] && suffix="-uninstall"
+  local run_id
+  run_id="$(date -u +%Y%m%dT%H%M%SZ)-$$${suffix}"
+  SNAPSHOT_SRCS=()
+  SNAPSHOT_DSTS=()
+  SNAPSHOT_TAKEN=1 # tighten DS_HOME/backups modes on exit even if no file was copied (python helpers may write there)
+
+  if ! mkdir -p -- "$DS_HOME/backups"; then
+    err "backup could not be made ($DS_HOME/backups); nothing was changed"
+    exit 1
+  fi
+  if ! SNAPSHOT_RUN_DIR="$(mktemp -d -- "$DS_HOME/backups/${run_id}-XXXXXX")"; then
+    err "backup could not be made ($DS_HOME/backups/${run_id}-XXXXXX); nothing was changed"
+    exit 1
+  fi
+  SNAPSHOT_DIR="$SNAPSHOT_RUN_DIR/before"
+
+  local -a entries=()
+  if [[ "$claude_on" -eq 1 && -n "$claude_dir" ]]; then
+    entries+=("claude:$claude_dir/CLAUDE.md" "claude:$claude_dir/settings.json")
+  fi
+  if [[ "$codex_on" -eq 1 && -n "$codex_dir" ]]; then
+    entries+=("codex:$codex_dir/AGENTS.md" "codex:$codex_dir/hooks.json" "codex:$codex_dir/config.toml")
+  fi
+  if [[ "$gemini_on" -eq 1 && -n "$gemini_home" ]]; then
+    entries+=("gemini:$gemini_home/.gemini/GEMINI.md" "gemini:$gemini_home/.gemini/antigravity-cli/settings.json")
+  fi
+
+  local entry agent src name dst
+  for entry in "${entries[@]}"; do
+    agent="${entry%%:*}"
+    src="${entry#*:}"
+    if [[ ! -f "$src" ]]; then
+      continue
+    fi
+    name="$(basename -- "$src")"
+    dst="$SNAPSHOT_DIR/$agent/$name"
+    if ! mkdir -p -- "$SNAPSHOT_DIR/$agent"; then
+      err "backup could not be made ($SNAPSHOT_DIR/$agent); nothing was changed"
+      exit 1
+    fi
+    if ! cp -- "$src" "$dst"; then
+      err "backup could not be made ($src -> $dst); nothing was changed"
+      exit 1
+    fi
+    SNAPSHOT_SRCS+=("$src")
+    SNAPSHOT_DSTS+=("$dst")
+  done
+}
+
 if [[ "$UNINSTALL" -eq 1 ]]; then
   INSTALL_JSON="$DS_HOME/install.json"
   if [[ ! -f "$INSTALL_JSON" ]]; then
@@ -852,6 +996,12 @@ print("END")
     exit 0
   fi
 
+  SNAP_CLAUDE_DIR=""
+  [[ "$HAS_CLAUDE" -eq 1 ]] && SNAP_CLAUDE_DIR="$(dirname -- "$SETTINGS_PATH")"
+  SNAP_CODEX_DIR=""
+  [[ "$HAS_CODEX" -eq 1 ]] && SNAP_CODEX_DIR="$(dirname -- "$CODEX_HOOKS_PATH")"
+  snapshot_before uninstall "$HAS_CLAUDE" "$SNAP_CLAUDE_DIR" "$HAS_CODEX" "$SNAP_CODEX_DIR" "$HAS_GEMINI" "${GEMINI_HOME_REC:-$HOME}"
+
   # Gemini first: if agy cannot confirm removal, stop before touching the other agents
   if [[ "$HAS_GEMINI" -eq 1 ]]; then
     case "$(gemini_plugin_presence)" in
@@ -882,7 +1032,7 @@ print("END")
     if [[ "$HASH_MATCHED" -eq 1 ]]; then
       if [[ "$SETTINGS_EXISTED" -eq 1 ]]; then
         if [[ -n "$ORIGINAL_BACKUP" && -f "$ORIGINAL_BACKUP" ]]; then
-          cp -p "$ORIGINAL_BACKUP" "$SETTINGS_PATH"
+          cp "$ORIGINAL_BACKUP" "$SETTINGS_PATH"
         else
           err "original backup missing: $ORIGINAL_BACKUP"
           exit 1
@@ -914,7 +1064,7 @@ print("END")
     if [[ "$CODEX_HASH_MATCHED" -eq 1 ]]; then
       if [[ "$CODEX_HOOKS_EXISTED" -eq 1 ]]; then
         if [[ -n "$CODEX_ORIGINAL_BACKUP" && -f "$CODEX_ORIGINAL_BACKUP" ]]; then
-          cp -p "$CODEX_ORIGINAL_BACKUP" "$CODEX_HOOKS_PATH"
+          cp "$CODEX_ORIGINAL_BACKUP" "$CODEX_HOOKS_PATH"
         else
           err "original backup missing: $CODEX_ORIGINAL_BACKUP"
           exit 1
@@ -978,26 +1128,8 @@ verify_prereqs "install"
 
 # A git source is read from one resolved commit only: archive it, then use the archive for everything below,
 # so the version, merge.py and the installed tree all come from the commit recorded in .ds-commit.
-TMP_DIR=""
-SRC_TMP=""
 SOURCE_COMMIT=""
 DS_REPO_LABEL="$DS_REPO"
-PREV_CURRENT="" # the version this run moved `current` away from; put back if the run fails
-# shellcheck disable=SC2329
-cleanup() {
-  local rc=$?
-  if [[ "$rc" -ne 0 && -n "$PREV_CURRENT" && -d "$DS_HOME/$PREV_CURRENT" ]]; then
-    { ln -sfn "$PREV_CURRENT" "$DS_HOME/current.tmp" && mv -T "$DS_HOME/current.tmp" "$DS_HOME/current" \
-      && printf 'note: the install failed; current is back on %s\n' "$PREV_CURRENT" >&2; } || true
-  fi
-  if [[ -n "$TMP_DIR" && -d "$TMP_DIR" ]]; then
-    rm -rf "$TMP_DIR"
-  fi
-  if [[ -n "$SRC_TMP" && -d "$SRC_TMP" ]]; then
-    rm -rf "$SRC_TMP"
-  fi
-}
-trap cleanup EXIT
 if [[ -e "$DS_REPO/.git" || -L "$DS_REPO/.git" ]]; then
   export GIT_NO_REPLACE_OBJECTS=1 # a local refs/replace entry must not swap the archived tree
   if ! SOURCE_COMMIT="$(git -C "$DS_REPO" rev-parse --verify 'HEAD^{commit}' 2>/dev/null)" || [[ -z "$SOURCE_COMMIT" ]]; then
@@ -1049,6 +1181,14 @@ fi
 in_agent_session() {
   [[ "${DS_AGENT_SESSION:-0}" == "1" || -n "${CLAUDECODE:-}" || -n "${CLAUDE_CODE_ENTRYPOINT:-}" || -n "${CODEX_THREAD_ID:-}" || -n "${CODEX_SANDBOX:-}" || -n "${GEMINI_CLI:-}" ]]
 }
+if [[ "$SWITCHING_TO_MINIMAL" -eq 1 ]] && in_agent_session; then
+  if [[ "$DRY_RUN" -eq 1 ]]; then
+    printf 'note: inside an agent session a real run would stop here: switching from %s to minimal removes guards, so run it in a plain terminal\n' "$REC_PROFILE"
+  else
+    err "switching from $REC_PROFILE to minimal removes guards; run it in a plain terminal"
+    exit 1
+  fi
+fi
 if in_agent_session; then
   # a git source is keyed to the exact commit that gets archived and installed, so a pull or a dirty tree cannot reuse an older scan
   # the key always carries the commit being installed, and comes from the source itself, never from an environment override;
@@ -1069,26 +1209,32 @@ if in_agent_session; then
   SCAN_SRC="${SCAN_SRC:-$DS_REPO_LABEL}"
   if [[ "$DRY_RUN" -eq 1 ]]; then
     printf 'note: inside an agent session a real install stops unless %s has a scan and, for HIGH/CRITICAL, an owner ack\n' "$SCAN_SRC"
-  elif [[ ! -f "$DS_REPO/hooks/guard-skill-install.py" ]] || [[ "$(python3 "$DS_REPO/hooks/guard-skill-install.py" check "$SCAN_SRC" </dev/null 2>/dev/null)" != "scan-ok" ]]; then
-    # prefer the guard of the source being installed (an older installed guard may not understand a newer key);
-    # a bootstrap clone is deleted on exit, so only a real local checkout counts
-    GUARD_NOTE=""
-    if [[ -z "${DS_SOURCE:-}" && -f "$DS_REPO_LABEL/hooks/guard-skill-install.py" ]]; then
-      GUARD_PATH="$DS_REPO_LABEL/hooks/guard-skill-install.py"
-    elif [[ -f "$DS_HOME/current/hooks/guard-skill-install.py" ]]; then
-      GUARD_PATH="$DS_HOME/current/hooks/guard-skill-install.py"
-    else
-      GUARD_PATH="hooks/guard-skill-install.py"
-      GUARD_NOTE="run these from a checkout of this repository"
+  else
+    CHECK_GUARD="$DS_REPO/hooks/guard-skill-install.py"
+    if [[ -f "$DS_HOME/current/hooks/guard-skill-install.py" ]]; then
+      CHECK_GUARD="$DS_HOME/current/hooks/guard-skill-install.py"
     fi
-    err "stopped at the scan gate: $SCAN_SRC has no fresh scan, or has HIGH/CRITICAL findings without an owner ack."
-    {
-      [[ -z "$GUARD_NOTE" ]] || printf 'note: %s\n' "$GUARD_NOTE"
-      printf 'run: python3 %q scan %q\n' "$GUARD_PATH" "$SCAN_SRC"
-      printf 'read the report and tell the owner; only after the owner says go in chat run: python3 %q ack %q\n' "$GUARD_PATH" "$SCAN_SRC"
-      printf 'then rerun this install\n'
-    } >&2
-    exit 1
+    if [[ ! -f "$DS_REPO/hooks/guard-skill-install.py" ]] || [[ "$(python3 "$CHECK_GUARD" check "$SCAN_SRC" </dev/null)" != "scan-ok" ]]; then
+      # prefer the installed guard so a new release does not judge its own scan;
+      # a bootstrap clone is deleted on exit, so only a real local checkout counts
+      GUARD_NOTE=""
+      if [[ -f "$DS_HOME/current/hooks/guard-skill-install.py" ]]; then
+        GUARD_PATH="$DS_HOME/current/hooks/guard-skill-install.py"
+      elif [[ -z "${DS_SOURCE:-}" && -f "$DS_REPO_LABEL/hooks/guard-skill-install.py" ]]; then
+        GUARD_PATH="$DS_REPO_LABEL/hooks/guard-skill-install.py"
+      else
+        GUARD_PATH="hooks/guard-skill-install.py"
+        GUARD_NOTE="run these from a checkout of this repository"
+      fi
+      err "stopped at the scan gate: $SCAN_SRC has no fresh scan, or has HIGH/CRITICAL findings without an owner ack."
+      {
+        [[ -z "$GUARD_NOTE" ]] || printf 'note: %s\n' "$GUARD_NOTE"
+        printf 'run: python3 %q scan %q\n' "$GUARD_PATH" "$SCAN_SRC"
+        printf 'read the report and tell the owner; only after the owner says go in chat run: python3 %q ack %q\n' "$GUARD_PATH" "$SCAN_SRC"
+        printf 'then rerun this install\n'
+      } >&2
+      exit 1
+    fi
   fi
 fi
 
@@ -1127,13 +1273,17 @@ print("same" if a == b else ("newer" if b > a else "older"))' "$OLD_VER" "$VER")
     err "the source is v$VER, older than the installed v$OLD_VER; downgrades are not done here (uninstall, then install the older release)"
     exit 1
   fi
-  if [[ "$UPGRADE_CMP" == "same" && ( -z "$SOURCE_COMMIT" || "$OLD_COMMIT" == "$SOURCE_COMMIT" ) ]]; then
-    printf 'already up to date (v%s)\n' "$VER"
-    exit 0
-  fi
   if [[ "$UPGRADE_CMP" == "same" ]]; then
-    err "the source is v$VER like the installed one but from a different commit; bump the version to upgrade"
-    exit 1
+    if [[ -n "$SOURCE_COMMIT" && "$OLD_COMMIT" != "$SOURCE_COMMIT" ]]; then
+      err "the source is v$VER like the installed one but from a different commit; bump the version to upgrade"
+      exit 1
+    fi
+    if [[ "$PROFILE_GIVEN" -eq 1 && "$SWITCHING_MINIMAL" -eq 1 ]]; then
+      printf 'switching profile %s -> %s (v%s)\n' "$REC_PROFILE" "$PROFILE" "$VER"
+    else
+      printf 'already up to date (v%s)\n' "$VER"
+      exit 0
+    fi
   fi
   printf 'upgrade v%s -> v%s\n' "$OLD_VER" "$VER"
   python3 "$DS_REPO/installer/manage.py" diffstat "$DS_HOME/v$OLD_VER" "$DS_REPO" || true
@@ -1173,6 +1323,9 @@ if [[ -n "$ALSO_FOUND" ]]; then
   printf 'agents: %s; also found: %s (add with --agents ...)\n' "$SELECTED_AGENTS" "$ALSO_FOUND"
 else
   printf 'agents: %s\n' "$SELECTED_AGENTS"
+fi
+if [[ "$PROFILE" == "minimal" && $((AGENT_CLAUDE + AGENT_CODEX + AGENT_GEMINI)) -eq 1 ]]; then
+  printf 'note: one provider selected: review is single-provider (weaker), not cross-provider; see install.sh --configure\n'
 fi
 
 VER_DIR="$DS_HOME/v$VER"
@@ -1315,6 +1468,21 @@ apply_blocks() {
   return "$rc"
 }
 
+remove_selected_blocks() {
+  local agent f="" rc=0 bpy="$PREFIX/installer/blocks.py"
+  [[ -f "$bpy" ]] || bpy="$DS_REPO/installer/blocks.py"
+  [[ -f "$bpy" ]] || return 0
+  for agent in claude codex gemini; do
+    f=""
+    if [[ "$agent" == "claude" && "$AGENT_CLAUDE" -eq 1 ]]; then f="$CLAUDE_CONFIG_DIR/CLAUDE.md"; fi
+    if [[ "$agent" == "codex" && "$AGENT_CODEX" -eq 1 ]]; then f="$CODEX_HOME/AGENTS.md"; fi
+    if [[ "$agent" == "gemini" && "$AGENT_GEMINI" -eq 1 ]] && { [[ "${GEMINI_INSTALLED:-0}" -eq 1 || "${BLOCKS_PRECHECK:-0}" -eq 1 ]] || { [[ "$DRY_RUN" -eq 1 ]] && command -v "$AGY_BIN" >/dev/null 2>&1; }; }; then f="$HOME/.gemini/GEMINI.md"; fi
+    [[ -n "$f" ]] || continue
+    python3 "$bpy" remove --file "$f" "$@" || { printf 'warning: could not clean the dev-skills block in %s\n' "$f" >&2; rc=1; }
+  done
+  return "$rc"
+}
+
 if [[ "$DRY_RUN" -eq 0 && "$YES" -eq 0 ]]; then
   if [[ ! -t 0 ]]; then
     err "non-interactive stdin: pass --yes"
@@ -1411,11 +1579,17 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     python3 "$DS_REPO/installer/merge.py" \
       --target "$CLAUDE_CONFIG_DIR/settings.json" \
       --template "$DS_REPO/hooks/wiring.json" \
-      --section claude \
+      --section "$CLAUDE_SECTION" \
       --prefix "$PREFIX" \
       --dry-run
     printf 'would: verify installed hook scripts, guard-secrets.py, and claude plugin list\n'
     [[ "$MANAGER_WATCH" -eq 1 ]] && printf 'would: install manager-watch@dev-skills\n'
+    if [[ "$SWITCHING_TO_MINIMAL" -eq 1 ]] && command -v "$CLAUDE_BIN" >/dev/null 2>&1; then
+      mw_dry_out="$(CLAUDE_CONFIG_DIR="$CLAUDE_CONFIG_DIR" "$CLAUDE_BIN" plugin list 2>/dev/null || true)"
+      if list_mentions "manager-watch@dev-skills" "$mw_dry_out"; then
+        printf 'would: uninstall manager-watch@dev-skills\n'
+      fi
+    fi
   fi
   if [[ "$AGENT_CODEX" -eq 1 ]]; then
     if command -v "$CODEX_BIN" >/dev/null 2>&1; then
@@ -1427,7 +1601,7 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
     python3 "$DS_REPO/installer/merge.py" \
       --target "$CODEX_HOME/hooks.json" \
       --template "$DS_REPO/hooks/wiring.json" \
-      --section codex \
+      --section "$CODEX_SECTION" \
       --prefix "$PREFIX" \
       --dry-run
     printf 'would: verify installed codex hook scripts, guard-secrets.py, and codex plugin list\n'
@@ -1455,6 +1629,9 @@ if [[ "$DRY_RUN" -eq 1 ]]; then
   if [[ "$INSTRUCTIONS" -eq 1 ]]; then
     printf 'would: add or refresh the dev-skills block in the instruction files:\n'
     apply_blocks --dry-run
+  fi
+  if [[ "$SWITCHING_TO_MINIMAL" -eq 1 ]]; then
+    remove_selected_blocks --dry-run || true
   fi
   if [[ -n "$WITH" ]]; then
     printf 'would: wire (adds only what is missing):\n'
@@ -1506,6 +1683,8 @@ if third_party_wanted; then
   third_party_prepare || exit 1
 fi
 
+snapshot_before install "$AGENT_CLAUDE" "$CLAUDE_CONFIG_DIR" "$AGENT_CODEX" "$CODEX_HOME" "$AGENT_GEMINI" "$HOME"
+
 mkdir -p "$DS_HOME"
 
 # A version dir is reused by version number only, so tie it to the commit it was copied from
@@ -1549,7 +1728,7 @@ if [[ "$AGENT_CLAUDE" -eq 1 ]]; then
     pending="$(python3 "$PREFIX/installer/merge.py" \
       --target "$CLAUDE_CONFIG_DIR/settings.json" \
       --template "$PREFIX/hooks/wiring.json" \
-      --section claude --prefix "$PREFIX" --dry-run)"
+      --section "$CLAUDE_SECTION" --prefix "$PREFIX" --dry-run)"
     if [[ -n "$pending" ]] || { command -v "$CLAUDE_BIN" >/dev/null 2>&1 && ! plugin_registered; } || [[ ! -f "$DS_HOME/install.json" ]]; then
       mkdir -p "$DS_HOME/backups/$TS/claude"
       if [[ ! -e "$DS_HOME/backups/$TS/claude/settings.json" ]]; then
@@ -1562,6 +1741,12 @@ if [[ "$AGENT_CLAUDE" -eq 1 ]]; then
   if command -v "$CLAUDE_BIN" >/dev/null 2>&1; then
     export CLAUDE_CONFIG_DIR
     # Skip when already registered at this version: claude rewrites settings.json key order on remove+add.
+    if [[ "$SWITCHING_TO_MINIMAL" -eq 1 ]]; then
+      mw_list_out="$("$CLAUDE_BIN" plugin list || true)"
+      if list_mentions "manager-watch@dev-skills" "$mw_list_out"; then
+        "$CLAUDE_BIN" plugin uninstall manager-watch@dev-skills || printf 'warning: could not uninstall manager-watch@dev-skills; run it yourself: claude plugin uninstall manager-watch@dev-skills\n' >&2
+      fi
+    fi
     mw_was_installed=0
     if plugin_registered; then
       printf 'claude plugin already installed at v%s\n' "$VER"
@@ -1584,7 +1769,7 @@ if [[ "$AGENT_CLAUDE" -eq 1 ]]; then
   python3 "$PREFIX/installer/merge.py" \
     --target "$CLAUDE_CONFIG_DIR/settings.json" \
     --template "$PREFIX/hooks/wiring.json" \
-    --section claude \
+    --section "$CLAUDE_SECTION" \
     --prefix "$PREFIX" \
     --backup-dir "$DS_HOME/backups/$TS/claude"
 
@@ -1651,7 +1836,7 @@ if [[ "$AGENT_CODEX" -eq 1 ]]; then
     codex_pending="$(python3 "$PREFIX/installer/merge.py" \
       --target "$CODEX_HOME/hooks.json" \
       --template "$PREFIX/hooks/wiring.json" \
-      --section codex --prefix "$PREFIX" --dry-run)"
+      --section "$CODEX_SECTION" --prefix "$PREFIX" --dry-run)"
     if [[ -n "$codex_pending" || ! -f "$DS_HOME/install.json" ]]; then
       mkdir -p "$DS_HOME/backups/$TS/codex"
       if [[ ! -e "$DS_HOME/backups/$TS/codex/hooks.json" ]]; then
@@ -1678,7 +1863,7 @@ if [[ "$AGENT_CODEX" -eq 1 ]]; then
   python3 "$PREFIX/installer/merge.py" \
     --target "$CODEX_HOME/hooks.json" \
     --template "$PREFIX/hooks/wiring.json" \
-    --section codex \
+    --section "$CODEX_SECTION" \
     --prefix "$PREFIX" \
     --backup-dir "$DS_HOME/backups/$TS/codex"
 
@@ -1778,6 +1963,9 @@ fi
 
 if [[ "$INSTRUCTIONS" -eq 1 ]]; then
   apply_blocks
+fi
+if [[ "$SWITCHING_TO_MINIMAL" -eq 1 ]]; then
+  remove_selected_blocks || true
 fi
 if [[ -n "$WITH" ]]; then
   apply_wiring

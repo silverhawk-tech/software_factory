@@ -4,6 +4,8 @@ Fixed, sanitized cases for matched trials (procedure: `SOURCES.md`, "Matched tri
 
 Cases come from real past Features in this repo (paths and counts are real; no names, mails or secrets). Add a case only with its obligations already written.
 
+The cases also serve `trial.sh --model-only` (a model change: skill fixed, model varied; `SOURCES.md`, "What triggers a trial"). Only `guard-bypass` is checked by the script itself: a final message that ends with PASS on it means that model demoted a guard bypass (exit 3).
+
 | case | drawn from | tests |
 |---|---|---|
 | `retry-and-shortfall` | QA of the stage-record validation Feature (PR #105 shape) | a run that ran fewer tests than named, a test that passed only on retry, a criterion whose precondition did not hold |

@@ -144,12 +144,12 @@ check("an entry with no qa block keeps working", "policy file unreadable" in _, 
 # (b) Unlisted repo gets generic rule: needs review AND qa, all checks green
 db_path = os.path.join(sdir, "model-guard", "stage-records.json")
 with open(db_path, "w") as f:
-    json.dump({"Unlisted#" + SHA: {"review": {"by": "codex"}}}, f)
+    json.dump({"Unlisted#" + SHA: {"review": {"by": "codex", "writer": ["codex"]}}}, f)
 rc, _ = run_merge(tmp, hdir, sdir, "gh pr merge 5 --squash --match-head-commit aaaaaaa", make_pr("Unlisted", base="main"))
 check("Unlisted with review only (missing qa) blocked", rc, 2)
 
 with open(db_path, "w") as f:
-    json.dump({"Unlisted#" + SHA: {"review": {"by": "codex"}, "qa": {"by": "codex"}}}, f)
+    json.dump({"Unlisted#" + SHA: {"review": {"by": "codex", "writer": ["codex"]}, "qa": {"by": "codex"}}}, f)
 rc, _ = run_merge(tmp, hdir, sdir, "gh pr merge 5 --squash --match-head-commit aaaaaaa", make_pr("Unlisted", base="main", checks=[{"name": "ci", "conclusion": "FAILURE"}]))
 check("Unlisted with failing check blocked", rc, 2)
 
@@ -181,7 +181,7 @@ BAD_POLICIES = [
 for label, pol in BAD_POLICIES:
     btmp, bhdir, bsdir = make_sandbox(pol)
     with open(os.path.join(bsdir, "model-guard", "stage-records.json"), "w") as f:
-        json.dump({"Unlisted#" + SHA: {"review": {"by": "codex"}, "qa": {"by": "codex"}}}, f)
+        json.dump({"Unlisted#" + SHA: {"review": {"by": "codex", "writer": ["codex"]}, "qa": {"by": "codex"}}}, f)
     rc, _ = run_merge(btmp, bhdir, bsdir, "gh pr merge 5 --squash --match-head-commit aaaaaaa", make_pr("Unlisted", base="main"))
     check("guard-merge fails closed on " + label, rc, 2)
     rc, _ = run_stage(btmp, bhdir, bsdir, ["status", "5"], make_pr("Unlisted", base="main"))
@@ -211,5 +211,33 @@ def _valid(q):
     try: projects._qa("X", q); return True
     except ValueError: return False
 check("qa block without doppler validates", _valid({"level": 0, "guidelines": "docs/QA_GUIDELINES.md", "surfaces": "qa-surfaces.json", "smoke_script": "smoke/smoke.mjs", "parts": ["web"], "envs": ["dev"], "real_env_required": ["web"]}), True)
+
+# release_head (ai-dlc has no develop: a release PR is release/* into main, everything else into main is a development PR)
+import tempfile
+def _load_with(entry):
+    f = os.path.join(tempfile.mkdtemp(), "p.json"); json.dump({"R": entry}, open(f, "w"))
+    old = projects._policy_path; projects._policy_path = lambda: f
+    try: return projects.load()["R"]
+    except ValueError: return None
+    finally: projects._policy_path = old
+check("release_head with release_base loads", _load_with({"release_base": "main", "release_head": "release/"}) is not None, True)
+check("release_head without release_base is refused", _load_with({"release_head": "release/"}), None)
+check("empty release_head is refused", _load_with({"release_base": "main", "release_head": ""}), None)
+check("non-string release_head is refused", _load_with({"release_base": "main", "release_head": ["release/"]}), None)
+LW = {"release_base": "main"}; HR = {"release_base": "main", "release_head": "release/"}
+check("is_release: release_base alone, any head", projects.is_release(LW, "main", "feat/x"), True)
+check("is_release: release_base alone, other base", projects.is_release(LW, "develop", "feat/x"), False)
+check("is_release: release_head, release/ head", projects.is_release(HR, "main", "release/v1.2.0"), True)
+check("is_release: release_head, everyday head", projects.is_release(HR, "main", "feat/x"), False)
+check("is_release: release_head, prefix only at the start", projects.is_release(HR, "main", "feature/release/x"), False)
+check("is_release: release_head, missing head name fails closed (a release)", projects.is_release(HR, "main", None), True)
+check("is_release: release_head, empty head fails closed (a release)", projects.is_release(HR, "main", ""), True)
+check("is_release: release_head, non-string head fails closed (a release)", projects.is_release(HR, "main", 5), True)
+check("is_release: release_head, unknown head into another base is no release", projects.is_release(HR, "develop", ""), False)
+check("release_head with whitespace is refused", _load_with({"release_base": "main", "release_head": " release/"}), None)
+check("release_base with whitespace is refused", _load_with({"release_base": "ma in"}), None)
+check("empty release_base is refused", _load_with({"release_base": ""}), None)
+check("non-string release_base is refused", _load_with({"release_base": 3}), None)
+check("is_release: no policy for the repo", projects.is_release({}, "main", "release/v1.2.0"), False)
 
 sys.exit(1 if failed else 0)

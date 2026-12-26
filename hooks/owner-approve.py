@@ -4,7 +4,7 @@ PLAIN GOAL: Record the owner's release approval for the PR's current head.
 BLOCKS WHEN: never; this hook trusts that UserPromptSubmit carries the human's prompt.
 IF BLOCKED: Check the PR and try the owner's chat approval again.
 """
-import importlib.util, json, os, re, subprocess, sys, time
+import importlib.util, json, os, re, subprocess, sys, time, tempfile
 
 try:
     event = json.load(sys.stdin); cwd = event.get("cwd") or None
@@ -12,6 +12,29 @@ try:
     prompt = "" if dialog else event["prompt"]
     if not isinstance(prompt, str) or not isinstance(cwd, (str, type(None))): sys.exit(0)
 except Exception: sys.exit(0)
+
+if not dialog and re.search(r"(?:^|[\r\n])\[inbox [A-Za-z0-9-]{1,64}\]", prompt): sys.exit(0)
+
+def writer_approve(repo, branch):
+    import writer
+    path = os.path.join(writer.STATE, "writer-ok.json")
+    os.makedirs(writer.STATE, exist_ok=True)
+    try: data = json.load(open(path))
+    except (OSError, ValueError): data = {}
+    if not isinstance(data, dict): data = {}
+    data[repo.split("/")[-1] + "#" + branch] = {"by": "owner", "time": time.time()}
+    fd, tmp = tempfile.mkstemp(dir=writer.STATE)
+    try:
+        with os.fdopen(fd, "w") as f: json.dump(data, f)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp): os.unlink(tmp)
+    print("owner-approve: recorded Claude code approval for %s %s." % (repo, branch))
+
+m = re.fullmatch(r"approve claude code ([\w.-]+(?:/[\w.-]+)?) ([\w./-]+)", prompt.strip(), re.I)
+if m:
+    try: writer_approve(*m.groups())
+    except Exception as e: print("owner-approve: could not record Claude code approval (%s)." % type(e).__name__)
 
 # the approval must open a line ("do not approve release #5" is no approval); it approves the head the manager asked about
 # (stage-record ask), or the SHA the owner typed; a head pushed after the question is never approved; the "#" is optional
@@ -93,6 +116,8 @@ if dialog:  # the owner picked exactly "Approve", an offered option (free text u
         if len(ans) == 1 and len(qs) == 1 and isinstance(qs[0], dict) and not qs[0].get("multiSelect"):
             (q, a), = ans.items(); x = qs[0]
             offered = [o.get("label") for o in x.get("options") or [] if isinstance(o, dict)] if isinstance(x.get("options"), list) else []
+            match = re.fullmatch(r"Approve Claude code on ([\w.-]+(?:/[\w.-]+)?) ([\w./-]+)\?", q) if isinstance(q, str) else None
+            if match and x.get("question") == q and a == APPROVE and APPROVE in offered and len(set(offered)) > 1: writer_approve(*match.groups())
             if isinstance(q, str) and x.get("question") == q and a == APPROVE and APPROVE in offered and len(set(offered)) > 1 and re.match(r"^\**approve\s+release\b", q.lstrip("\r\n"), re.I):
                 settle(q.lstrip("\r\n"), "dialog answer", "dialog: " + q)
     except Exception as e: print("owner-approve: could not record your dialog answer as an approval (%s)." % (str(e)[:160] or type(e).__name__))

@@ -9,9 +9,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 GUARD = os.path.join(HERE, "guard-merge.py")
 ASSEMBLE = "Promote " + "PROD"  # keep the trigger phrase out of this file's own command text
 
-def pr(repo="Other", base="master", checks=None, state="OPEN", draft=False, sha="a" * 40):
+def pr(repo="Other", base="master", checks=None, state="OPEN", draft=False, sha="a" * 40, head="feature/x"):
     checks = [{"name": "ci", "conclusion": "SUCCESS"}] if checks is None else checks
-    return {"headRefOid": sha, "isDraft": draft, "baseRefName": base, "state": state, "statusCheckRollup": checks,
+    return {"headRefOid": sha, "isDraft": draft, "baseRefName": base, "headRefName": head, "state": state, "statusCheckRollup": checks,
             "url": "https://github.com/example-org/%s/pull/5" % repo}
 
 GREEN_LW = [{"name": "gates", "conclusion": "SUCCESS"}, {"name": "ci-required", "conclusion": "SUCCESS"}]
@@ -101,9 +101,31 @@ CASES = [
     ("gh pr merge 5 --squash", pr(repo="Other", base="develop", sha="b" * 40), 2),
     ("gh pr merge 5 --merge --match-head-commit dddddddddddddddddddddddddddddddddddddddd", pr(repo="example-app", base="main", checks=GREEN_LW, sha="d" * 40), 0),
     ("gh pr merge 5 --merge", pr(repo="example-app", base="main", checks=GREEN_LW, sha="e" * 40), 2),
+    # a project that marks releases by head branch (release_head: ai-dlc has no develop; everyday PRs go to main and the manager merges them)
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head="release/v1.2.0"), 2),                    # release PR without the owner's approval
+    ("gh pr merge 5 --merge --match-head-commit dddddddddddddddddddddddddddddddddddddddd", pr(repo="HeadRel", base="main", head="release/v1.2.0", sha="d" * 40), 0),  # with it
+    ("gh pr merge 5 --squash --match-head-commit dddddddddddddddddddddddddddddddddddddddd", pr(repo="HeadRel", base="main", head="release/v1.2.0", sha="d" * 40), 2),  # a release is a merge commit
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head="feature/x"), 0),                         # everyday PR into main: merge commit, no owner question
+    ("gh pr merge 5 --squash --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head="feature/x"), 0),
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head="feature/release/x"), 0),                  # the prefix is the start of the branch name only
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head="releases/x"), 0),                         # "releases/" is not "release/"
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="develop", head="release/v1.2.0"), 0),                  # a release branch into another base is not the release
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head=""), 2),                                  # an empty head name never reads as "not a release"
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="HeadRel", base="main", head=None), 2),
+    ("gh pr merge 5 --merge --match-head-commit aaaaaaa", pr(repo="Other", base="master", head=""), 2),                                  # fail closed for every repo
     ("cat ~/.local/state/model-guard/stage-records.json 2>/dev/null", None, 0),   # reading the records is fine
     ("git commit -m 'docs: document hooks/owner-approve.py' && git diff hooks/owner-approve.py | head", None, 0),
     ("python3 hooks/test_owner_approve.py && python3 hooks/test_stage_record.py", None, 0),  # running the tests is fine
+    ('timeout 25m agy -p "review hooks/owner-approve.py"', None, 0),
+    ("timeout 5 python3 -m py_compile hooks/owner-approve.py", None, 0),
+    ("time git diff hooks/owner-approve.py", None, 0),
+    ('git grep "hooks/owner-approve.py"', None, 0),
+    ("git commit -m 'hooks/owner-approve.py: fix'", None, 0),
+    ("python3 hooks/test_writer.py; grep 'writer_approve(' hooks/owner-approve.py", None, 0),
+    ("grep writer_approve hooks/owner-approve.py", None, 0),
+    ("python3 -c \"writer_approve('r','b')\"", None, 2),
+    ("python3 <<'PY'\nwriter_approve('r','b')\nPY", None, 2),
+    ("grep 'writer_approve(' hooks/owner-approve.py", None, 0),
     ("echo '{\"prompt\": \"approve release #5 aaaaaaa\"}' | hooks/owner-approve.py", None, 2),  # feeding the approval hook by hand
     ("python3 -W ignore hooks/owner-approve.py < x.json", None, 2),
     ("python3 -c \"m=load('stage-record.py'); m.put(d, 'owner', {})\"", None, 2),   # writing an owner record by hand
@@ -178,7 +200,7 @@ CASES = [
 
 d = tempfile.mkdtemp()
 os.makedirs(os.path.join(d, "model-guard"))
-json.dump({"Other#" + "a" * 40: {"review": {}, "qa": {}}, "example-app#" + "a" * 40: {"review": {"by": "gemini"}, "qa": {"by": "codex"}}, "example-app#" + "c" * 40: {"review": {"waived": True}}, "example-app#" + "d" * 40: {"review": {}, "qa": {}, "owner": {}}, "example-app#" + "e" * 40: {"review": {}, "owner": {}}}, open(os.path.join(d, "model-guard", "stage-records.json"), "w"))
+json.dump({"Other#" + "a" * 40: {"review": {"writer": ["codex"]}, "qa": {}}, "example-app#" + "a" * 40: {"review": {"by": "gemini", "writer": ["codex"]}, "qa": {"by": "codex"}}, "example-app#" + "c" * 40: {"review": {"waived": True}}, "example-app#" + "d" * 40: {"review": {"writer": ["codex"]}, "qa": {}, "owner": {}}, "example-app#" + "e" * 40: {"review": {"writer": ["codex"]}, "owner": {}}, "HeadRel#" + "a" * 40: {"review": {"writer": ["codex"]}, "qa": {}}, "HeadRel#" + "d" * 40: {"review": {"writer": ["codex"]}, "qa": {}, "owner": {}}}, open(os.path.join(d, "model-guard", "stage-records.json"), "w"))
 fake = os.path.join(d, "gh")
 open(fake, "w").write('#!/bin/sh\necho "$@" >> "$FAKE_LOG"\n[ "$1 $2" = "pr view" ] && { [ -n "$FAKE_PR" ] && cat "$FAKE_PR"; exit 0; }\n[ "$1 $2" = "run list" ] && { [ -n "$FAKE_RUNS" ] && cat "$FAKE_RUNS"; exit 0; }\nexit 1\n')
 os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)

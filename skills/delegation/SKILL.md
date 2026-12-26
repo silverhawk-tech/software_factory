@@ -20,7 +20,7 @@ Who is who and which job each model gets: read `models.md` (dev titles, work-typ
 | Role | Default | Escalation |
 |---|---|---|
 | Manager | Claude Sonnet / Codex Terra (`medium`) | Planning in a Sonnet `high` subagent |
-| Implementer | Gemini Helium (`medium`; Hydrogen stays allowed until retired) | `high` only on measured defects; record it. Harder or multi-file work: Gemini Neon `medium`/`high` (owner-approved 2026-11-22) |
+| Implementer | Gemini Helium (`medium`; Hydrogen stays allowed until retired). Gemini is the default writer. Codex may write without approval or a reason. Claude may write only for R30, Gemini down, security-sensitive files, or owner approval; review must come from a different provider than every writer. With no Gemini configured, the configured implementer is the default writer and needs no reason. | `high` only on measured defects; record it. Harder or multi-file work: Gemini Neon `medium`/`high` (owner-approved 2026-11-22) |
 | Codex delegate | Codex Terra (`medium`); Luna for mechanical work | Manager bumps to `high` per task if needed |
 | Claude through agy | Sonnet (`medium`) when Claude Code quota is low; still counts as Claude for the reviewer rule | Opus: ask the owner first |
 | Higher tier (Sol, Astra, Opus, Carbon, Fable) | Never by default; only when the manager judges it necessary, and then only after the owner says yes (the guard blocks them until then) | Explain why the default tier is not enough and ask the owner first |
@@ -42,6 +42,7 @@ Calibration so far (unconfirmed, refine with measurements): Gemini flash needed 
 - **Provider-outage fallback:** if a provider is down or out of quota, pick the remaining provider that preserves writer ≠ reviewer:
   - Implementer down → fall back to Codex (`medium`) or a Claude subagent, and route review to the third provider.
   - Reviewer down → route review to the third provider (different from the writer). If no independent provider is available, stop and report the outage.
+  - Claude exceptions require `python3 hooks/writer.py register <code> --cwd <dir>` before committing; `record review --writer-reason` starts with `r30`, `gemini-down`, `security` or `owner`. Codex needs no reason.
 
 ## Invocation & reading results
 
@@ -49,6 +50,7 @@ Calibration so far (unconfirmed, refine with measurements): Gemini flash needed 
 - Run via the `ai-delegator delegate` CLI (`ai-delegator` must be on `PATH`; the installer links the pinned version from `installer/tools.json` to `~/.local/bin/ai-delegator` when it installs the MCP server) with an output file, the standard path (not the MCP tool, which dumps full transcripts into context); `model-guard` checks every `--model` flag on it like `codex exec` (the CLI accepts `--model`, not `-m`):
   - `ai-delegator delegate <codex|claude|agy> --model <id> --reasoning <level> --cwd <dir> --task-type <read-only|file-edit|command-required> --out <file> "<task>"`
   - `codex exec -o <file> ...`
+- For a writing delegate use a literal `--cwd <dir>` and `--task-type file-edit` or `--task-type command-required` so the branch run is logged.
 - Pass `--task-type` (`read-only`, `file-edit`, or `command-required`) explicitly; omitting it defaults to `read-only` (`EROFS`). Reserve `command-required` for trusted repos.
 - Run `codex exec` from a trusted checkout (the repo), never from `/tmp`: outside one it exits at once and writes nothing (retro 2026-12-09).
 - Close stdin on every headless CLI call (`</dev/null`): a Codex run without it can wait on stdin for hours and write nothing (LW-273 retro lost 11 h). The `model-guard` hook blocks it for Claude managers; Codex and Gemini managers must do it by hand.
@@ -57,6 +59,10 @@ Calibration so far (unconfirmed, refine with measurements): Gemini flash needed 
 - Instruct delegates to run **one shell command per call** (no chaining or pipes).
 - Ask for a short **PASS/FAIL table** as the final message.
 - Use a **fresh output path** (or verify `mtime` before reading); from large logs, extract only the last `agent_message`.
+- **A run that did nothing is FAILED, not finished (even with exit 0):**
+  - A writing run briefed to change files (an implementer/writer run, `file-edit` or `command-required`) is **FAILED** only when `git status --short` is empty in the worktree AND `HEAD` did not move after exiting 0 (a delegate that committed its work leaves `git status --short` empty). A review, QA or smoke run (even with `--task-type command-required`) is judged by its report (verdict, receipt), never by an empty `git status`.
+  - A review or QA run with a missing verdict, a cut-off reply, a blocked or errored run, or a trailing note after the verdict is **FAILED** (once the PR is open with the reviewed SHA as its head, `python3 hooks/stage-record.py check <pr> --stage review|qa --sha <40-hex> --evidence <output file> [--criteria <ids file>]` catches these before `record` — `--criteria` is required for `--stage qa`; at stage 5 before a PR exists, read the verdict line yourself). A reply that contains a `FAIL` verdict is a finished review, **not** a failed run: never rerun it on the same head (`skills/review/SKILL.md`).
+  - Next step for the manager: never read an empty or verdict-less run as done; inspect why the delegate stopped (sandbox limit, missing tool, ambiguous brief), fix the brief, and rerun once.
 
 ## Troubleshooting
 

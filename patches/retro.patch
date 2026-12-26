@@ -1,14 +1,3 @@
-diff -ruN upstream/mattpocock/retro/agents/openai.yaml dev-skills/skills/retro/agents/openai.yaml
---- upstream/mattpocock/retro/agents/openai.yaml
-+++ dev-skills/skills/retro/agents/openai.yaml
-@@ -1,5 +1,5 @@
- interface:
-   display_name: "Retro"
--  short_description: "Conduct a retrospective on a coding session."
-+  short_description: "Retrospective on a coding session. Only when the owner asks, or says yes to the end-of-Feature question."
- policy:
--  allow_implicit_invocation: false
-+  allow_implicit_invocation: true
 diff -ruN upstream/mattpocock/retro/SKILL.md dev-skills/skills/retro/SKILL.md
 --- upstream/mattpocock/retro/SKILL.md
 +++ dev-skills/skills/retro/SKILL.md
@@ -17,16 +6,16 @@ diff -ruN upstream/mattpocock/retro/SKILL.md dev-skills/skills/retro/SKILL.md
  name: retro
 -description: "Conduct a retrospective on a coding session."
 -disable-model-invocation: true
-+description: "Conduct a retrospective on a coding session. Use only when the owner asks for one, or answers yes to the end-of-Feature question asked by `smoke` or `merge-gate`."
++description: "Conduct a retrospective on a coding session. Run automatically when configured, or when the owner asks or agrees."
  ---
  
 -The user has asked for a **retrospective**. You are suggesting improvements to the coding agent's **environment** to improve future runs.
-+The owner has asked for a **retrospective** (directly, or by answering yes to the end-of-Feature question). Never start one without that yes. You are suggesting improvements to the coding agent's **environment** to improve future runs.
++When the config’s `retro` is `auto`, run the retro yourself without asking; otherwise ask "Run a retro?" and run it only on yes. You are suggesting improvements to the coding agent's **environment** to improve future runs.
  
  ## Steps
  
 -1. Call the Skill tool with `writing-for-agents` for the writing style guide.
-+1. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one. Session logs are large: delegate the reading through `delegation` to a provider other than the one that managed the session (a manager misses its own habits), preferring the one with the most quota. Give it the categories and the log path only, never your own candidate list (it would only confirm it). Ask for an output file with at most 10 lesson rows, each with a log line or short quote as evidence, and read only that file. Check each row against its cited source before presenting it. Add your own findings only if labelled as the manager's. Present at most 5, as step 3 says.
++1. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one. Session logs are large: delegate the reading through `delegation` to a provider other than the one that managed the session (a manager misses its own habits), preferring the one with the most quota. Never hand over the raw log: first run `python3 skills/retro/redact.py <log> <pubdir>/redacted.log <privdir>/private.map` (emails, tokens and keys, home path, username and names from `RETRO_REDACT_NAMES` or `~/.config/retro-redact/names` become placeholders; line numbers are kept; `<privdir>` must not be inside `<pubdir>` (the script refuses); the map holds the real values, stays on this machine and is never delegated or pasted). If it exits non-zero, stop. If the redacted log is too long for the reader, run `python3 skills/retro/trim.py <redacted.log> <trimmed-out>` on the redacted copy, never the raw log; split by line ranges if still too long. Give the delegate the trimmed file only if trimming was needed; otherwise give it the redacted copy. For a trimmed file, tell it to cite the number at the start of each row, which is the original log line. Create a fresh temp directory (`mktemp -d`; delete it once the delegate's output has been read) initialized as a git repo (`git init -q`; Codex refuses to run outside a git repo unless told otherwise) holding ONLY the file given to the delegate—keep the private map and raw log outside it, never under it—and run the delegate with `--cwd <that dir>` and a path relative to it. Use the narrowest sandbox per provider (`delegation`): `--task-type read-only` for Codex (sandbox read-only, approval never), agy (mode plan), and Claude (permission-mode plan); never `command-required` or `file-edit` for a retro read. Give the delegate the categories and the relative redacted path only, never your own candidate list (it would only confirm it), and tell it to read only the named file in the current directory and never open anything outside it (no `~/.claude`, no `find`/`grep` over the home directory). Ask for an output file with at most 10 lesson rows, each with a log line or short quote as evidence. After the run, do a limited check of the delegate's tool-call log for any path outside the temp dir (for Codex, the `--json` output lists each command; for agy, the `stream-json` output; this can reveal an obvious outside read, not prove there was none, since env-var built paths or indirect reads may not appear and a post-run check cannot undo a disclosure) and treat any hit as a leak: discard the output and tell the owner. Otherwise read only the output file. Check each row against the ORIGINAL log at the cited line (same line number) before presenting it; look real values up in the map only for your own reading. Add your own findings only if labelled as the manager's. Present at most 5, as step 3 says. Also read `~/.local/state/model-guard/delegations.jsonl` for this Feature's window and report model fit (per provider/model/reasoning: count, execution status ran/crashed/timed_out, confirmed findings, median duration, tokens) in at most 3 lines. Keep three things apart: execution status (did the run finish), gate verdict (PASS/FAIL of the work reviewed) and confirmed findings (defects you checked against the code). A review that found real defects is a successful run with a FAIL verdict; never judge model fit by raw PASS rate. CLI delegations (`codex exec`, `agy`) appear as `kind: "cli"` receipts with no verdict; read their gate verdict from the output file.
  
 -2. Read the primary sources for the session the user specifies. This may mean searching through session logs on this machine. If the user doesn't specify a session, default to the current one.
 -
@@ -35,18 +24,789 @@ diff -ruN upstream/mattpocock/retro/SKILL.md dev-skills/skills/retro/SKILL.md
  
  - **Navigation**: how easy was it for the agent to find the right files? Are there hidden dependencies between files? Would a **navigation pointer** make it easier? _Use when_ the session took a long time to find a piece of information.
  - **Automated checks**: are there automated checks that could catch errors the agent made? Linting, typing, tests, filesystem linters? Read the repo's own check command first (its `package.json`/build-tool `lint`/`check` scripts, its CI workflow), so a check that already exists but sits unwired or silently broken is the finding, not a reinvention. A repo with no **guardrail** (no pre-commit hook and no CI job running its lint/typecheck/test command) is itself a finding: an un-linted repo is a standing missed opportunity, not a neutral default. _Use when_ the agent made a mistake an automated check could have caught, or the repo has no guardrail at all.
-@@ -22,7 +19,7 @@
+@@ -22,7 +19,17 @@
  - **No-ops**: look for instructions in steering files that don't modify the agent's behavior. _Use when_ the steering files are large and unwieldy.
  - **Information access**: look for opportunities to increase the agent's access to information. Teeing dev server logs, readonly access to third-party services. _Use when_ a crucial piece of information was not available to the agent.
  
 -4. Present these candidates to the user, in order of severity.
 +3. Drop rows that repeat an existing lesson or rule. Present at most 5 findings to the user, in order of severity, as a lesson row with a home (`GLOBAL` line, `SKILL`, `HOOK`, `PROJECT`, or `DROP`). Mechanical findings default to `HOOK`. Record approved rows in the repo or `<tracker>` via `tracker`, never only in private memory.
++
++## Job retro (auto)
++
++Once per successful job, post `delegate result:` first, then run the retro after the last merge and its smoke if it deploys, or after a `done` result when no merge was agreed. Do not run it for failed or stopped jobs.
++
++Use the reading safeguards above, with a 25 minute delegate timeout and at most one retry. `partial` means no other provider could read the log; label manager findings as such. `failed` means no result or findings that could not be filed. Never report `full` when a step was skipped.
++
++Check at most five findings: each must have happened in this job and have evidence (log line, command and output, or code). Search open and not-planned issues first; say when one covers it, and comment only with new evidence. File one issue per fix in `example-org/ai-dlc` with `python3 skills/retro/close_job.py file --title T --body-file F --private-map M`. Never include raw logs, private-map values, or information about example-app students or teachers.
++
++Post the closing comment with `python3 skills/retro/close_job.py close <issue> --retro full|partial|failed --session archive|open`. Give `--reason` for partial or failed, `--findings-file` for failed, and repeat `--open-reason` for an unfinished step or unanswered question. Use `--issues 12,13` for filed findings, and pass `--pr N` for every merged PR (repeat it for multiple PRs).
  
  ## Reference
  
-@@ -41,4 +38,4 @@
+@@ -41,4 +48,9 @@
  - `CLAUDE.md`/`AGENTS.md`: these files are pushed to the context window of any agent working in this repo. They should be used incredibly sparingly, usually only for **navigation pointers** to other files.
  - `CODING_STANDARDS.md`: this file is read during review, not implementation. Add **navigation pointers** to docs folders if the standards file gets more than 1,000 lines long.
  - Docs: use docs as references files, pointed to by other files. Look for existing docs before writing new ones.
 -- Skills: use skills for docs (since their description goes into the agent's context window), or for user-invoked commands. Follow the advice in the `writing-for-agents` skill.
 +- Skills: use skills for docs (since their description goes into the agent's context window), or for user-invoked commands.
++
++### Known limit: raw-log access
++
++Checked on 2026-12-11 with synthetic canary files only (no real log content). Codex: `ai-delegator` 1.x passes no read-deny option, and Codex Luna `--task-type read-only` (sandbox read-only) read a file outside `--cwd` (a git repo in a temp directory; Codex refuses a non-git cwd); `--cwd` is a starting directory, not a read boundary. Codex 0.169 has permission profiles with filesystem `deny_read` in its own config, which `ai-delegator` does not pass and which was NOT tested. agy: headless `read_file` outside `--cwd` was auto-denied for a canary under the home directory in both `read-only` and `file-edit` (so agy's file tool does hold a boundary there), but it read a canary under `/tmp`, and its shell tool was not tested in `read-only` (a `command-required` agy run was denied every shell command in the same session, so shell reads are untested, not proven closed). Claude (`--permission-mode plan`) was not probed. So for Codex the step 1 controls (`--cwd`, redacted copy, narrow sandbox, prompt restriction, tool-log check) lower the risk but neither prevent nor reliably detect a read outside the temp dir (a command log does not show every resolved path, and a post-run check cannot undo a disclosure); raw logs under `~/.claude/projects` remain readable by a Codex delegate. Prefer agy for retro reads, and keep the raw log out of `/tmp`. Closing the gap requires a read-deny profile in the provider config, or running the delegate as a separate OS user or in a container without access to the raw logs.
++
+diff -ruN upstream/mattpocock/retro/agents/openai.yaml dev-skills/skills/retro/agents/openai.yaml
+--- upstream/mattpocock/retro/agents/openai.yaml
++++ dev-skills/skills/retro/agents/openai.yaml
+@@ -1,5 +1,5 @@
+ interface:
+   display_name: "Retro"
+-  short_description: "Conduct a retrospective on a coding session."
++  short_description: "Retrospective on a coding session. Run automatically when configured, otherwise ask first."
+ policy:
+-  allow_implicit_invocation: false
++  allow_implicit_invocation: true
+diff -ruN upstream/mattpocock/retro/close_job.py dev-skills/skills/retro/close_job.py
+--- upstream/mattpocock/retro/close_job.py
++++ dev-skills/skills/retro/close_job.py
+@@ -0,0 +1,118 @@
++#!/usr/bin/env python3
++"""File job-retro findings and post a closing comment."""
++import argparse, json, os, re, shutil, subprocess, sys
++from pathlib import Path
++
++REPO = 'example-org/ai-dlc'
++ROOT = Path(__file__).resolve().parents[2]
++
++
++def run(*args):
++    return subprocess.run(args, text=True, capture_output=True, check=True, timeout=30).stdout
++
++
++def gh(*args): return run('gh', *args)
++
++
++def file_issue(a):
++    body = Path(a.body_file).read_text()
++    if a.private_map:
++        values = json.loads(Path(a.private_map).read_text())
++        for placeholder, value in values.items():
++            if len(value) < 3: continue
++            pattern = re.escape(value)
++            if placeholder == '<USER>':
++                pattern = r'(?<![\w-])' + pattern + r'(?![\w-])'
++            flags = re.I if placeholder.startswith(('<NAME_', '<EMAIL_')) else 0
++            if any(re.search(pattern, text, flags) for text in (a.title, body)):
++                raise ValueError('private map value in title or body')
++    issues = json.loads(gh('api', '--paginate', '--slurp', f'repos/{REPO}/issues?state=all&per_page=100'))
++    title = ' '.join(a.title.casefold().split())
++    for page in issues:
++        for issue in page:
++            if 'pull_request' not in issue and (issue['state'] == 'open' or issue.get('state_reason') == 'not_planned') and ' '.join(issue['title'].casefold().split()) == title:
++                raise ValueError('duplicate issue #' + str(issue['number']))
++    labels = json.loads(gh('api', '--paginate', '--slurp', f'repos/{REPO}/labels?per_page=100'))
++    if not any(label['name'] == 'retro' for page in labels for label in page):
++        gh('label', 'create', 'retro', '--repo', REPO)
++    print(gh('issue', 'create', '--repo', REPO, '--title', a.title, '--body-file', a.body_file, '--label', 'retro').strip())
++
++
++def close(a):
++    if a.retro != 'full' and not a.reason: raise ValueError('partial/failed requires --reason')
++    if a.retro == 'failed' and not a.findings_file: raise ValueError('failed requires --findings-file')
++    if a.issues and not re.fullmatch(r'\d+(,\d+)*', a.issues): raise ValueError('invalid issues')
++    reasons = list(a.open_reason)
++    if a.retro == 'failed': reasons.append('retro failed')
++    top = Path(run('git', 'rev-parse', '--show-toplevel').strip())
++    status = run('git', '-C', str(top), 'status', '--porcelain', '--untracked-files=all', '--', '.', ':(exclude).aidlc', ':(exclude).aidlc/**')
++    if status.strip(): reasons.append('uncommitted work')
++    try:
++        if int(run('git', 'rev-list', '--count', 'HEAD', '--not', '--remotes').strip()): reasons.append('unpushed work')
++    except (subprocess.SubprocessError, ValueError): reasons.append('cannot verify unpushed work')
++    files = list((top / '.aidlc').glob('*.json'))
++    prs = set(getattr(a, 'pr', None) or [])
++    for path in files:
++        try:
++            record = json.loads(path.read_text())
++            if record.get('pr') is not None: prs.add(str(record['pr']))
++        except (OSError, ValueError, TypeError, AttributeError):
++            reasons.append('cannot verify production owner check')
++    if not prs:
++        try:
++            branch = run('git', '-C', str(top), 'branch', '--show-current').strip()
++            if branch:
++                prs.update(item['url'] for item in json.loads(gh('pr', 'list', '--state', 'merged', '--head', branch, '--json', 'url')))
++        except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError):
++            reasons.append('cannot verify production owner check')
++    for pr in prs:
++        try:
++            output = run('python3', str(ROOT / 'hooks/stage-record.py'), 'status', str(pr))
++        except subprocess.CalledProcessError as e:
++            output = e.stdout or ''
++        except (OSError, subprocess.SubprocessError):
++            output = ''
++        if re.search(r'^owner check MISSING', output, re.M): reasons.append('production owner check missing')
++        elif not re.search(r'^ci\b', output, re.M): reasons.append('cannot verify production owner check')
++    try:
++        ancestors = set(); pid = os.getpid(); claude = None
++        while pid > 1:
++            ancestors.add(pid)
++            pid = int(Path(f'/proc/{pid}/stat').read_text().rsplit(')', 1)[1].split()[1])
++            if Path(f'/proc/{pid}/comm').read_text().strip() == 'claude':
++                claude = pid
++                ancestors.add(pid)
++                break
++        if claude:
++            for task in Path(f'/proc/{claude}/task').iterdir():
++                for child in (task / 'children').read_text().split():
++                    if int(child) in ancestors: continue
++                    try:
++                        if 'shell-snapshots' in Path(f'/proc/{child}/cmdline').read_text():
++                            reasons.append('background job running')
++                    except FileNotFoundError:
++                        continue
++    except (OSError, ValueError, IndexError): reasons.append('cannot verify background jobs')
++    dest = Path.home() / '.local/state/station-listener/records' / ('issue-' + str(a.issue))
++    if files:
++        dest.mkdir(parents=True, exist_ok=True)
++        for path in files: shutil.copy2(path, dest / path.name)
++    session = 'open' if reasons else a.session
++    lines = [f'delegate closing: retro={a.retro} session={session}']
++    if a.reason: lines.append('retro reason: ' + a.reason.replace('\n', ' '))
++    lines.append('issues: ' + (', '.join('#' + n for n in a.issues.split(',')) if a.issues else '0 findings'))
++    lines.extend('open reason: ' + reason.replace('\n', ' ') for reason in reasons)
++    if a.retro == 'failed': lines.append(Path(a.findings_file).read_text())
++    gh('issue', 'comment', str(a.issue), '--repo', REPO, '--body', '\n'.join(lines))
++
++
++def main():
++    p = argparse.ArgumentParser(); sub = p.add_subparsers(dest='command', required=True)
++    f = sub.add_parser('file'); f.add_argument('--title', required=True); f.add_argument('--body-file', required=True); f.add_argument('--private-map')
++    c = sub.add_parser('close'); c.add_argument('issue', type=int); c.add_argument('--retro', choices=['full', 'partial', 'failed'], required=True); c.add_argument('--session', choices=['archive', 'open'], required=True); c.add_argument('--reason'); c.add_argument('--open-reason', action='append', default=[]); c.add_argument('--issues'); c.add_argument('--findings-file'); c.add_argument('--pr', action='append', default=[])
++    a = p.parse_args(); (file_issue if a.command == 'file' else close)(a)
++
++
++if __name__ == '__main__':
++    try: main()
++    except (OSError, ValueError, subprocess.SubprocessError) as e: sys.exit(str(e))
+diff -ruN upstream/mattpocock/retro/redact.py dev-skills/skills/retro/redact.py
+--- upstream/mattpocock/retro/redact.py
++++ dev-skills/skills/retro/redact.py
+@@ -0,0 +1,223 @@
++#!/usr/bin/env python3
++"""Copy a session log to a redacted file before it is delegated to another provider.
++
++Usage: redact.py <log> <redacted-out> <private-map-out>
++Names to hide: env RETRO_REDACT_NAMES (comma list) and/or one name per line in ~/.config/retro-redact/names.
++Replaces emails, token/key-like strings (patterns reused from station/check_secrets.py), URLs with a query string, phone numbers, the home path,
++the username and the configured names with stable placeholders (<EMAIL_1>, <URL_1>, <PHONE_1>, <SECRET_2>, <HOME>, <USER>, <NAME_3>).
++JSONL lines are parsed and each decoded string is scrubbed (values under secret-named keys are blanked); only changed lines are re-serialized. Line numbers are preserved (a lesson's evidence line still points at the original). The map holds the real
++values: it is written 0600, never sent anywhere, and is not printed. Prints nothing on success (exit 0 is the signal). Exits 1 if the output still holds a map value.
++"""
++import importlib.util, json, math, os, re, subprocess, sys
++from pathlib import Path
++
++spec = importlib.util.spec_from_file_location("check_secrets", Path(__file__).resolve().parents[2] / "station" / "check_secrets.py")
++cs = importlib.util.module_from_spec(spec); spec.loader.exec_module(cs)
++
++URL = re.compile(r"(?i)\b[a-z][\w+.-]*://[^\s'\"<>)\\]*\?[^\s'\"<>)\\]*")  # only URLs with a query string; plain URLs stay readable
++CRED_URL = re.compile(r"(?i)\b[a-z][\w+.-]*://[^\s/'\"<>]*:[^\s/'\"<>]*@")  # scheme://user:pass@ ; greedy, so a password holding @ runs to the last one before the host
++PHONE = re.compile(r"\+\d[\d ().\t-]{7,}\d|\(?\b\d{3}\)?[ .\t-]\d{3}[ .\t-]\d{4}\b")  # shortcut: international (+) or US-style only; a bare digit run is not treated as a phone
++EMAIL = re.compile(r"[\w.+-]+@[\w-]+(?:\.[\w-]+)+")
++PEM = re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----(?:[\s\S]*?-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|[A-Za-z0-9+/=\s]*)")  # unterminated: stops at the first non-base64 char
++# shortcut: known prefixes, Bearer/Basic, JWT, credential headers and flags, secret-named KEY=value and long high-entropy values after = or :
++EXTRA = re.compile(r"(?i:\b(?:bearer|basic)\s+[\w.~+/=-]{12,}|\beyJ[\w-]{8,}\.[\w-]{8,}\.[\w-]*|\b(?:authorization|cookie|set-cookie)\s*[:=]\s*[^\n]+)"
++                   r"|\b(?:ghu_|ghr_|sk_live_|sk_test_|rk_live_|ASIA|npm_|dp\.(?:st|pt)\.|ya29\.)[A-Za-z0-9_.\-]{10,}")
++ENV = re.compile(r"(?<![\w.-])((?:export\s+)?)((?=[\w.-]*(?<![A-Za-z0-9])(?i:token|secret|key|password|pass|pwd|passwd|auth|credentials?|apikey|session|cookie)(?![A-Za-z0-9]))[A-Za-z_][\w.-]*)([\"']?[ \t]*[=:][ \t]*)(\"[^\"\n]*\"|'[^'\n]*'|[^\s\"']+)")  # KEY=value, KEY: value, export KEY=value, "KEY": "value" 
++BARE = re.compile(r"([=:][ \t]*[\"']?)([A-Za-z0-9+_-][A-Za-z0-9+/_-]{31,}={0,2})(?![\w+/=-])")  # 32+ base64/hex-like characters right after = or :
++GIT_SHA = re.compile(r"[0-9a-f]{40}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}")  # retros cite SHAs and ids: a full git SHA or a UUID is never a bare secret (shortcut: a 40-hex secret is not caught)
++
++
++def entropy(v):
++    return -sum(c / len(v) * math.log2(c / len(v)) for c in map(v.count, set(v)))
++
++
++def bare_secret(v):  # shortcut: entropy >= 3.5 bits/char, a letter and a digit, not a path (2+ slashes), not a 40-hex SHA or UUID
++    return (not GIT_SHA.fullmatch(v) and v.count("/") < 2 and any(c.isdigit() for c in v) and any(c.isalpha() for c in v) and entropy(v) >= 3.5)
++
++
++def names():
++    out = [n.strip() for n in os.environ.get("RETRO_REDACT_NAMES", "").split(",")]
++    for k in ("user.name", "user.email"):  # the local git identity
++        try: out.append(subprocess.run(["git", "config", "--get", k], capture_output=True, text=True, timeout=5).stdout.strip())
++        except Exception: pass
++    f = Path.home() / ".config" / "retro-redact" / "names"
++    if f.is_file():
++        out += [n.strip() for n in f.read_text().splitlines()]
++    return sorted({n for n in out if n}, key=len, reverse=True)
++
++
++USER_B = r"(?<![\w.-])%s(?![\w.-])"
++
++
++def redact(text, home, users, cfg_names):
++    seen = {}  # real value -> placeholder
++    origins = {}
++    weak = set()  # values found by a shape (env value, bare secret): redacted but not leak-checked, a common word would abort the run
++    PH = re.compile(r"<(?:(?:SECRET|URL|EMAIL|PHONE|NAME)_\d+|HOME|USER)>")
++    def ph(kind, val, shape=False):  # shape: found by a pattern shape, not a name; a strong rule on the same value clears the exemption
++        if not shape: weak.discard(val)
++        elif val not in seen: weak.add(val)
++        if val not in seen:
++            seen[val] = f"<{kind}_{sum(1 for p in seen.values() if p.startswith('<' + kind + '_')) + 1}>"
++        return seen[val]
++    def keep_lines(kind):  # a multi-line match becomes one placeholder plus the same number of newlines
++        return lambda m: ph(kind, m.group(0)) + "\n" * m.group(0).count("\n")
++    def scrub(text):
++      text = PEM.sub(keep_lines("SECRET"), text)
++      text = URL.sub(keep_lines("URL"), text)  # before the token patterns: a token inside a query must not split the URL
++      for rx in (CRED_URL, cs.ARG, cs.PREFIX, EXTRA):
++          text = rx.sub(keep_lines("SECRET"), text)
++      def env(m):  # keep the key, replace the value (a quoted value keeps its quotes)
++          exp, k, eq, v = m.groups()
++          q = v[0] if v[0] in "\"'" else ""; raw = v[len(q):len(v) - len(q)]
++          if len(raw) < 4 or PH.fullmatch(raw) or raw.lower() in ("true", "false", "null", "none"): return m.group(0)
++          return exp + k + eq + q + ph("SECRET", raw, True) + q
++      text = ENV.sub(env, text)
++      def bare(m):
++          if not bare_secret(m.group(2)): return m.group(0)
++          return m.group(1) + ph("SECRET", m.group(2), True)
++      text = BARE.sub(bare, text)
++      text = EMAIL.sub(keep_lines("EMAIL"), text)
++      text = PHONE.sub(keep_lines("PHONE"), text)
++      seen[home] = "<HOME>"; text = text.replace(home, "<HOME>")
++      for u in {u for u in users if u}:  # shortcut: only whole-token matches, so a short username inside /dev/null or `npm run dev` is also replaced; the leak check uses the same boundary
++          seen[u] = "<USER>"; text = re.sub(USER_B % re.escape(u), "<USER>", text)
++      if cfg_names:  # placeholders already in the text are skipped, so a short name cannot split one
++          rx = re.compile(PH.pattern + "|" + "|".join(re.escape(n) for n in cfg_names), re.I)
++          text = rx.sub(lambda m: m.group(0) if PH.fullmatch(m.group(0)) else ph("NAME", m.group(0)), text)
++      return text
++    def walk(o, key="", sec=""):  # JSON value: scrub decoded strings; under a secret-named key every string below it is blanked
++        match = cs.KEY.search(key)
++        sec = sec or (match.group(0).lower() if match else "")
++        if isinstance(o, dict): return {(scrub(k) if isinstance(k, str) else k): walk(v, k, sec) for k, v in o.items()}
++        if isinstance(o, list): return [walk(v, key, sec) for v in o]
++        if isinstance(o, str):
++            if sec and o.strip() and not PH.fullmatch(o):
++                origins.setdefault(o, sec)
++                return ph("SECRET", o)
++            if o.lstrip()[:1] in ("{", "["):  # JSON serialized inside a string (tool output): same walker
++                try: inner = json.loads(o)
++                except ValueError: inner = None
++                if inner is not None:
++                    new = walk(inner, key)
++                    return o if new == inner else json.dumps(new, ensure_ascii=False)
++            return scrub(o)
++        return o
++    lines, plain, outl = text.split("\n"), [], []
++    def flush():  # consecutive plain-text lines are scrubbed together so a multi-line key stays one match
++        if plain: outl.extend(scrub("\n".join(plain)).split("\n")); plain.clear()
++    for ln in lines:
++        st = ln.lstrip()
++        try: obj = json.loads(ln) if st[:1] in ("{", "[") else None
++        except ValueError: obj = None
++        if obj is None: plain.append(ln); continue
++        flush(); new = walk(obj)
++        outl.append(ln if new == obj else json.dumps(new, ensure_ascii=False))  # untouched lines stay byte-identical
++    flush()
++    values = sorted((v for v, p in seen.items() if v not in weak and p not in ("<HOME>", "<USER>") and len(v) > 2), key=len, reverse=True)
++    before = "\n".join(outl)
++    stripped = PHR.sub("", before)
++    values = [v for v in values if re.fullmatch(r"[A-Za-z]+", v) and stripped.count(v) <= before.count(v)]
++    if values:
++        rx = re.compile("|".join(map(re.escape, values)))
++        def replace(s):
++            def segment(part):
++                if not rx.search(part): return part
++                spans = []
++                for v in values:
++                    start = part.find(v)
++                    while start >= 0:
++                        spans.append((start, start + len(v), seen[v]))
++                        start = part.find(v, start + 1)
++                spans.sort()
++                merged = []
++                for start, end, placeholder in spans:
++                    if merged and start < merged[-1][1]:
++                        merged[-1] = (merged[-1][0], max(end, merged[-1][1]), merged[-1][2])
++                    else: merged.append((start, end, placeholder))
++                for start, end, placeholder in reversed(merged): part = part[:start] + placeholder + part[end:]
++                return part
++            return "".join(x if PH.fullmatch(x) else segment(x) for x in re.split("(" + PH.pattern + ")", s))
++        def apply(o):
++            if isinstance(o, str):
++                try: inner = json.loads(o) if o.lstrip()[:1] in ("{", "[") else None
++                except ValueError: inner = None
++                if inner is not None:
++                    new = apply(inner)
++                    if new != inner: o = json.dumps(new, ensure_ascii=False)
++                return replace(o)
++            if isinstance(o, dict): return {apply(k): apply(v) for k, v in o.items()}
++            if isinstance(o, list): return [apply(v) for v in o]
++            return o
++        for i, ln in enumerate(outl):
++            try: obj = json.loads(ln) if ln.lstrip()[:1] in ("{", "[") else None
++            except ValueError: obj = None
++            if obj is None: outl[i] = replace(ln)
++            else:
++                new = apply(obj)
++                if new != obj: outl[i] = json.dumps(new, ensure_ascii=False)
++    return "\n".join(outl), seen, weak, origins, before, set(values)
++
++
++PHR = re.compile(r"<(?:(?:SECRET|URL|EMAIL|PHONE|NAME)_\d+|HOME|USER)>")
++
++
++def strings(o):
++    if isinstance(o, str):
++        try: inner = strings(json.loads(o)) if o.lstrip()[:1] in ("{", "[") else []
++        except ValueError: inner = []
++        return [PHR.sub("", o)] + inner
++    if isinstance(o, dict): return [x for k, v in o.items() for x in strings(k) + strings(v)]
++    return [x for v in (o if isinstance(o, list) else []) for x in strings(v)]
++
++
++def line_view(line):
++    view = PHR.sub("", line)
++    try:
++        if line.lstrip()[:1] in ("{", "["): view += "\n" + "\n".join(strings(json.loads(line)))
++    except ValueError: pass
++    return view
++
++
++def main(src, out, mp):
++    if Path(mp).resolve().parent == Path(out).resolve().parent or Path(out).resolve().parent in Path(mp).resolve().parents:
++        sys.exit("redact: the private map must be written outside the directory handed to the delegate")
++    text = Path(src).read_text(encoding="utf-8", errors="replace")
++    users = {os.environ.get("USER"), Path.home().name, os.environ.get("LOGNAME")}
++    red, seen, weak, origins, before, replaceable = redact(text, str(Path.home()), users, names())
++    if red.count("\n") != text.count("\n"): sys.exit("redact: line count changed")
++    def make_view(text):
++        decoded = []
++        for line in text.split("\n"):
++            try:
++                if line.lstrip()[:1] in ("{", "["): decoded.extend(strings(json.loads(line)))
++            except ValueError: pass
++        return PHR.sub("", text) + "\n" + "\n".join(decoded)
++    view = make_view(red)
++    def contains(v, kind, view):
++        return re.search(USER_B % re.escape(v), view) if kind == "<USER>" else v in view
++    strong = [v for v, k in seen.items() if v not in weak and k != "<HOME>" and len(v) > 2 and not v.startswith("<")]
++    before_view = view if before == red else (make_view(before) if any(v not in replaceable for v in strong) else None)
++    leaked = [v for v in strong if contains(v, seen[v], view if v in replaceable else before_view)]
++    if leaked:
++        views = {}
++        details = []
++        for v in leaked[:10]:
++            kind = seen[v].strip("<>").split("_")[0]
++            source = red if v in replaceable else before
++            if source not in views: views[source] = [line_view(line) for line in source.split("\n")]
++            lines = [str(i) for i, line in enumerate(views[source], 1) if contains(v, seen[v], line)][:5]
++            if not lines:
++                stripped = PHR.sub("", source); pos = stripped.find(v)
++                lines = [str(stripped[:pos].count("\n") + 1) if pos >= 0 else "unknown"]
++            details.append(kind + (" " + origins[v] if v in origins else "") + " line(s) " + ",".join(lines))
++        sys.exit("redact: %d value(s) still present in output; nothing written\n%s" % (len(leaked), "\n".join(details)))
++    for p, data in ((out, red), (mp, json.dumps({v: k for k, v in seen.items()}, indent=1))):
++        fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++        os.fchmod(fd, 0o600)  # also for a pre-existing file
++        with os.fdopen(fd, "w", encoding="utf-8") as fh: fh.write(data)
++
++
++if __name__ == "__main__":
++    if len(sys.argv) != 4: sys.exit(__doc__)
++    main(*sys.argv[1:])
+diff -ruN upstream/mattpocock/retro/test_close_job.py dev-skills/skills/retro/test_close_job.py
+--- upstream/mattpocock/retro/test_close_job.py
++++ dev-skills/skills/retro/test_close_job.py
+@@ -0,0 +1,126 @@
++import importlib.util, json, tempfile, unittest, subprocess, os
++from pathlib import Path
++from types import SimpleNamespace
++from unittest.mock import patch, MagicMock
++
++spec = importlib.util.spec_from_file_location('close_job', Path(__file__).with_name('close_job.py'))
++m = importlib.util.module_from_spec(spec); spec.loader.exec_module(m)
++
++class FileTests(unittest.TestCase):
++    def test_private_map_value_is_refused(self):
++        with tempfile.TemporaryDirectory() as d:
++            body = Path(d) / 'body'; body.write_text('private-value')
++            private = Path(d) / 'map'; private.write_text(json.dumps({'<NAME_1>': 'private-value'}))
++            a = SimpleNamespace(title='title', body_file=str(body), private_map=str(private))
++            with patch.object(m, 'gh') as gh, self.assertRaises(ValueError): m.file_issue(a)
++            gh.assert_not_called()
++
++    def test_private_values_match_whole_tokens_only(self):
++        with tempfile.TemporaryDirectory() as d:
++            body = Path(d) / 'body'; body.write_text('development and x-alex')
++            private = Path(d) / 'map'; private.write_text(json.dumps({'<USER>': 'dev', '<SHORT>': 'x'}))
++            a = SimpleNamespace(title='title', body_file=str(body), private_map=str(private))
++            with patch.object(m, 'gh', return_value='[]'): m.file_issue(a)
++            body.write_text('hello dev!')
++            with self.assertRaises(ValueError): m.file_issue(a)
++
++    def test_private_substrings(self):
++        with tempfile.TemporaryDirectory() as d:
++            body = Path(d) / 'body'; body.write_text('prefixALICEsuffix')
++            private = Path(d) / 'map'; private.write_text(json.dumps({'<NAME_1>': 'alice'}))
++            a = SimpleNamespace(title='title', body_file=str(body), private_map=str(private))
++            with self.assertRaises(ValueError): m.file_issue(a)
++
++    def test_duplicate_and_label(self):
++        with tempfile.TemporaryDirectory() as d:
++            body = Path(d) / 'body'; body.write_text('evidence')
++            a = SimpleNamespace(title=' Example  title ', body_file=str(body), private_map=None)
++            calls = []
++            def fake(*args):
++                calls.append(args)
++                if 'issues?state=all' in ' '.join(args): return json.dumps([[{'state':'closed','state_reason':'not_planned','title':'example title','number':42}]])
++                return '[]'
++            with patch.object(m, 'gh', side_effect=fake):
++                with self.assertRaisesRegex(ValueError, '#42'): m.file_issue(a)
++            self.assertEqual(len(calls), 1)
++            def fresh(*args):
++                calls.append(args)
++                return '[]' if args[0] == 'api' else 'ok'
++            calls.clear()
++            with patch.object(m, 'gh', side_effect=fresh): m.file_issue(a)
++            create = calls[-1]
++            self.assertEqual(create[create.index('--label') + 1], 'retro')
++            self.assertEqual(create.count('--label'), 1)
++
++class CloseTests(unittest.TestCase):
++    def test_records_copied_and_prs_checked(self):
++        with tempfile.TemporaryDirectory() as d, tempfile.TemporaryDirectory() as h:
++            records = Path(d) / '.aidlc'; records.mkdir()
++            (records / 'one.json').write_text(json.dumps({'pr': 'https://github.com/example-org/ai-dlc/pull/12'}))
++            a = SimpleNamespace(issue=42, retro='full', session='archive', reason=None, findings_file=None, issues=None, open_reason=[], pr=[13])
++            calls = []
++            def run(*args):
++                calls.append(args)
++                if args[:3] == ('git', 'rev-parse', '--show-toplevel'): return d
++                if args[0] == 'git': return '' if 'status' in args else '0'
++                return 'ci OK\nowner check MISSING\n' if args[-1].endswith('/12') else 'ci OK\n'
++            with patch.object(m.Path, 'home', return_value=Path(h)), patch.dict(os.environ, {}, clear=True), patch.object(m, 'run', side_effect=run), patch.object(m, 'gh') as gh:
++                m.close(a)
++            self.assertEqual(json.loads((Path(h) / '.local/state/station-listener/records/issue-42/one.json').read_text()), {'pr': 'https://github.com/example-org/ai-dlc/pull/12'})
++            self.assertIn('production owner check missing', gh.call_args.args[-1])
++            self.assertEqual({c[-1] for c in calls if c[0] == 'python3'}, {'https://github.com/example-org/ai-dlc/pull/12', '13'})
++
++    def test_forced_open_reasons(self):
++        cases = [('failed', 'retro failed'), ('dirty', 'uncommitted work'), ('ahead', 'unpushed work'), ('unpush_error', 'cannot verify unpushed work'), ('prod', 'production owner check missing'), ('prod_error', 'cannot verify production owner check'), ('jobs', 'background job running'), ('jobs_error', 'cannot verify background jobs')]
++        for case, expected in cases:
++            with self.subTest(case=case), tempfile.TemporaryDirectory() as d:
++                findings = Path(d) / 'findings'; findings.write_text('finding')
++                a = SimpleNamespace(issue=42, retro='failed' if case == 'failed' else 'full', session='archive', reason='failed' if case == 'failed' else None, findings_file=str(findings), issues=None, open_reason=[], pr=['https://github.com/example-org/ai-dlc/pull/131'])
++                def run(*args):
++                    if args[:3] == ('git', 'rev-parse', '--show-toplevel'): return d
++                    if 'status' in args and args[0] == 'git': return ' M x' if case == 'dirty' else ''
++                    if args[0] == 'git':
++                        if case == 'unpush_error': raise subprocess.SubprocessError()
++                        return '1' if case == 'ahead' else '0'
++                    return 'ci OK\nowner check MISSING\n' if case == 'prod' else ('' if case == 'prod_error' else 'ci OK\n')
++                original = Path.read_text
++                def read(path, *args, **kwargs):
++                    name = str(path)
++                    if name.startswith('/proc/'):
++                        if case == 'jobs_error': raise PermissionError()
++                        if name.endswith('/stat'): return '1 (x) S 2'
++                        if name.endswith('/comm'): return 'claude'
++                        if name.endswith('/children'): return '99999'
++                        if name.endswith('/cmdline'): return 'shell-snapshots' if case == 'jobs' else ''
++                    return original(path, *args, **kwargs)
++                with patch.object(m, 'run', side_effect=run), patch.object(m, 'gh') as gh, patch.object(Path, 'read_text', read), patch.object(Path, 'iterdir', return_value=iter([Path('/proc/2/task/2')])):
++                    m.close(a)
++                self.assertIn('session=open', gh.call_args.args[-1])
++                self.assertIn(expected, gh.call_args.args[-1])
++
++    def test_branch_pr_lookup_and_failure(self):
++        for fail in (False, True):
++            with self.subTest(fail=fail), tempfile.TemporaryDirectory() as d:
++                a = SimpleNamespace(issue=1, retro='full', session='archive', reason=None, findings_file=None, issues=None, open_reason=[], pr=[])
++                def run(*args):
++                    if args[:3] == ('git', 'rev-parse', '--show-toplevel'): return d
++                    if '--show-current' in args: return 'feature'
++                    if args[0] == 'git': return '' if 'status' in args else '0'
++                    self.assertEqual(args[-1], 'https://github.com/example-org/ai-dlc/pull/131')
++                    return 'ci OK'
++                def gh(*args):
++                    if args[0] == 'pr':
++                        if fail: raise subprocess.SubprocessError()
++                        return '[{"url":"https://github.com/example-org/ai-dlc/pull/131"}]'
++                    return ''
++                with patch.object(m, 'run', side_effect=run), patch.object(m, 'gh', side_effect=gh) as g:
++                    m.close(a)
++                self.assertEqual('cannot verify production owner check' in g.call_args.args[-1], fail)
++
++    def test_home_matches_substring(self):
++        with tempfile.TemporaryDirectory() as d:
++            body = Path(d) / 'body'; body.write_text('prefix/home/usersuffix')
++            private = Path(d) / 'map'; private.write_text(json.dumps({'<HOME>': '/home/user'}))
++            with self.assertRaises(ValueError): m.file_issue(SimpleNamespace(title='x', body_file=str(body), private_map=str(private)))
++
++if __name__ == '__main__': unittest.main()
+diff -ruN upstream/mattpocock/retro/test_redact.py dev-skills/skills/retro/test_redact.py
+--- upstream/mattpocock/retro/test_redact.py
++++ dev-skills/skills/retro/test_redact.py
+@@ -0,0 +1,186 @@
++import json, os, re, subprocess, sys, tempfile, unittest
++from pathlib import Path
++R = Path(__file__).with_name("redact.py")
++_TMP = tempfile.TemporaryDirectory()  # every temp dir of this file lives here and goes when the run ends
++EMAIL, NAME, TOK = "jane.canary@example.test", "Zelda Canary", "ghp_" + "A1b2C3d4E5f6G7h8I9j0"
++PHONE, URL = "+1 555 010 0199", "https://example.test/cb?token=zzcanary99&email=a@example.test"
++LOG = f"""line1 mail {EMAIL} twice {EMAIL}
++line2 token {TOK} and Bearer abcdefghijklmnop1234
++line3 {NAME} wrote to /home/canaryuser/proj as canaryuser
++-----BEGIN PRIVATE KEY-----
++MIIBVgIBADANBgkqhkiG9w0BAQEFAASCFAKECANARYFAKECANARYFAKECANARYFAKECANARY
++-----END PRIVATE KEY-----
++line7 ok: lesson evidence here
++line8 call {PHONE} or open {URL} plain https://example.test/docs
++line9 db postgres://admin:pa55w0rd@db.example.test/app and https://example.test/cb?ref={TOK}&code=zzcode77 end
++"""
++
++class T(unittest.TestCase):
++    def test_review_leaks(self):
++        blob = '{"a":1,"b":"super_secret_99"}'
++        cases = [
++            [json.dumps({"token": "read"}), json.dumps({"credentials": '{"scope":"read","val":"super_secret_99"}'}), json.dumps({"output": '{"scope":"read","val":"super_secret_99"}'})],
++            [json.dumps({"token": "read"}), json.dumps({"credentials": blob}), json.dumps({"output": '{"x":"read","y":' + blob + '}'})],
++            [json.dumps({"token": "read"}), json.dumps({"credentials": blob}), '{"x":"read","y":' + blob + '}'],
++            [json.dumps({"token": "read"}), json.dumps({"password": 'ad\\"super_secret_99'}), json.dumps({"msg": 'read"super_secret_99'})],
++            ['{"token":"abc"}', '{"password":"abcsuper_secret_99"}', 'abc+1 555 010 0199super_secret_99'],
++        ]
++        escaped_key = '{"k":"foo\\/read_secret_99"}'
++        nested_key = '{"k":"foo\\/super_secret_99"}'
++        nested = '{"n":1234,' + json.dumps(nested_key) + ':1}'
++        cases += [
++            ['{"token":"read"}', '{"password":"foo/read_secret_99"}', json.dumps({escaped_key: 1})],
++            ['{"token":"1234"}', '{"password":"foo/super_secret_99"}', json.dumps({"output": nested})],
++            ['{"token":"read"}', '{"password":"12345678.50"}', '{"x":"read","n":12345678.50}'],
++            ['{"token":"read"}', '{"password":"12345678.50"}', json.dumps({"output": '{"x":"read","n":12345678.50}'})],
++            ['{"token":"read"}', '{"password":"12345678"}', '{"x":"read","n":12345678e15}'],
++        ]
++        for lines in cases:
++            with self.subTest(lines=lines):
++                d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++                Path(d + "/log").write_text("\n".join(lines) + "\n")
++                r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
++                out = Path(d + "/pub/red")
++                self.assertNotEqual(r.returncode, 0)
++                self.assertFalse(out.exists())
++                self.assertNotIn("super_secret_99", r.stdout + r.stderr + (out.read_text() if out.exists() else ""))
++
++    def test_overlapping_secrets(self):
++        self.check_shared_value(['{"token":"read"}', '{"password":"adsecrettail"}', 'readsecrettail'], 'secrettail')
++        self.check_shared_value(['{"token":"abcde"}', '{"password":"defgh"}', 'abcdefgh'], 'fgh')
++
++    def test_multiline_hidden_by_short_secret(self):
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++        Path(d + "/log").write_text(json.dumps({"token": "read"}) + "\n" + json.dumps({"password": "zzfirst_read\nzzsecond_secret"}) + "\nzzfirst_read\nzzsecond_secret\n")
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
++        self.assertNotEqual(r.returncode, 0)
++        self.assertFalse(Path(d + "/pub/red").exists())
++        for part in ("zzfirst", "zzsecond_secret"): self.assertNotIn(part, r.stdout + r.stderr)
++
++    def test_multiline_secret_refused(self):
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++        Path(d + "/log").write_text('{"password":"zzfirst\\nzzsecond"}\nzzfirst\nzzsecond\n')
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
++        self.assertNotEqual(r.returncode, 0)
++        self.assertFalse(Path(d + "/pub/red").exists()); self.assertFalse(Path(d + "/map").exists())
++        self.assertNotIn("zzfirst", r.stdout + r.stderr); self.assertNotIn("zzsecond", r.stdout + r.stderr)
++        self.assertRegex(r.stderr, r"line\(s\) \d+")
++
++    def check_shared_value(self, lines, value):
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++        Path(d + "/log").write_text("\n".join(lines) + "\n")
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        out = Path(d + "/pub/red").read_text()
++        self.assertNotIn(value, out)
++        self.assertEqual(len(out.splitlines()), len(lines))
++        for line in out.splitlines():
++            if line.startswith("{"): json.loads(line)
++
++    def test_token_common_word(self):
++        self.check_shared_value(['{"token":"read"}', '{"text":"please read the file"}'], "read")
++
++    def test_nested_secret_common_word(self):
++        self.check_shared_value(['{"properties":{"password":{"type":"string"}}}', '{"text":"a string value"}'], "string")
++
++    def test_shared_secret_everywhere(self):
++        secret = "zebraSecretCanary"
++        self.check_shared_value([f"before {secret}", json.dumps({"password": secret}), f"after {secret}", json.dumps({secret: json.dumps({"text": secret})})], secret)
++
++    def test_refusal_reports_safe_origin(self):
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++        Path(d + "/log").write_text('{"password":"12345678"}\n{"n":12345678}\n')
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
++        self.assertNotEqual(r.returncode, 0)
++        self.assertIn("SECRET passw", r.stderr); self.assertIn("line(s) 2", r.stderr)
++        self.assertNotIn("12345678", r.stdout + r.stderr)
++
++    def test_short_secret_does_not_replace_other_text(self):
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++        Path(d + "/log").write_text('{"password":"a"}\nbanana\n')
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        self.assertIn("banana", Path(d + "/pub/red").read_text())
++
++    def test_canaries(self):
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub"); src, out, mp = (f"{d}/log", f"{d}/pub/red", f"{d}/map")
++        Path(src).write_text(LOG)
++        env = dict(os.environ, HOME="/home/canaryuser", USER="canaryuser", RETRO_REDACT_NAMES="zelda canary")
++        r = subprocess.run([sys.executable, str(R), src, out, mp], env=env, capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        red = Path(out).read_text()
++        for c in (EMAIL, TOK, "Zelda", "canaryuser", "MIIBVg", "abcdefghijklmnop", PHONE, "zzcanary99", "pa55w0rd", "zzcode77", "admin:"): self.assertNotIn(c, red)
++        self.assertEqual(red.count("\n"), LOG.count("\n"))
++        self.assertEqual(red.splitlines()[6], "line7 ok: lesson evidence here")
++        self.assertEqual(red.splitlines()[7], "line8 call <PHONE_1> or open <URL_1> plain https://example.test/docs")
++        self.assertEqual(red.splitlines()[8], "line9 db <SECRET_2>db.example.test/app and <URL_2> end")
++        self.assertEqual(red.splitlines()[0].count("<EMAIL_1>"), 2)  # stable placeholder
++        self.assertEqual(oct(os.stat(mp).st_mode & 0o777), "0o600")
++        self.assertEqual(json.loads(Path(mp).read_text())["<EMAIL_1>"], EMAIL)
++        self.assertEqual((r.stdout, r.stderr), ("", ""))  # silent on success
++
++    def test_jsonl(self):  # the four round-2 cases, inside JSON-escaped strings
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
++        lines = [json.dumps({"t": "run curl -H 'Cookie: sid=zzcookie11' x", "n": 1}),
++                 json.dumps({"headers": {"cookie": "sid=zzcookie22", "authorization": "Token zztoken33"}}),
++                 json.dumps({"t": "-----BEGIN PRIVATE KEY-----\nMIIBVgzzkey44\nabc"}),
++                 json.dumps({"t": 'run --token="zzflag55" now and --password zzflag66'}),
++                 json.dumps({"t": "wss://h.example.test/ws?token=zzurl77 and postgres://h.example.test/db?password=zzurl88"}),
++                 json.dumps({"ok": "nothing secret here"}),
++                 "plain line",
++                 json.dumps({"zzkey@example.test": 1, "/home/canaryuser/zzdirkey": 2}),
++                 json.dumps({"out": json.dumps({"authorization": "Token zzinner11", "cookie": "sid=zzinner22"})}),
++                 json.dumps({"token": json.dumps({"value": "zzopaque44"})}),
++                 json.dumps({"token": {"value": "zznest55", "more": ["zznest66", {"deep": "zznest77"}]}, "credentials": ["zznest88"]}),
++                 json.dumps({"t": "POSTGRES://admin:p@zzpw33@localhost/app"})]
++        src = f"{d}/log"; Path(src).write_text("\n".join(lines) + "\n")
++        env = dict(os.environ, HOME="/home/canaryuser", USER="canaryuser", RETRO_REDACT_NAMES="")
++        r = subprocess.run([sys.executable, str(R), src, f"{d}/pub/red", f"{d}/map"], env=env, capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        out = Path(f"{d}/pub/red").read_text(); red = out.split("\n")
++        for c in ("zzcookie", "zztoken", "zzkey", "MIIBVg", "zzflag", "zzurl", "canaryuser", "zzinner", "zzpw33", "zzkey@", "zzopaque", "zznest"): self.assertNotIn(c, out)
++        self.assertEqual(len(red), len(lines) + 1)
++        self.assertIn("localhost/app", out)  # only the credentials go, the host stays readable
++        self.assertEqual(red[5], lines[5])  # untouched line is byte-identical
++        for x in red[:5] + red[7:12]: json.loads(x)  # changed lines are still valid JSON
++
++    def test_env_and_bare(self):
++        sha, rnd = "a" * 20 + "b1" * 10, "Zx9Kq2Lm8Rt5Vw3Yc7Hn4Bp6Dg1Fj0Sa"
++        lines = ["export DB_PASSWORD=zzenv11 and OPENAI_API_KEY='zzenv22' ok",
++                 "STRIPE_SECRET=zzenv33",
++                 "config: " + rnd,
++                 f"key={rnd[::-1]} end",
++                 f"commit: {sha} region asia-southeast1 PATH=/usr/bin SECRET_FILE_COUNT=3 PASS_ENABLED=true",
++                 "path: /home/other/some/very/long/directory/name/for/something",
++                 '{"api_key": "zzenv44"}',
++                 'DOPPLER_TOKEN: zzenv55 and session_id=zzenv66 COOKIE=zzenv77',
++                 'text {"password": "zzenv88"} done',
++                 "ids: id=123e4567-e89b-12d3-a456-426614174000 v=1.2.3-rc.1 date: 2026-12-11 n=12345678 build=4f2a9c1",
++                 "AUTH_MODE=on SESSION_COUNT=3 PASSWORD_MIN=12 monkey=banana",
++                 "ERROR: DB_PASSWORD=zzpre11 then env: API_KEY=zzpre22",
++                 'cmd="export DB_PASSWORD=zzpre33" db.password=zzpre44 process.env.OPENAI_API_KEY=zzpre55',
++                 "commit: e6a00f1c9b3d4827a51e0f2c8d94b7a3c16e5082 key=e6a00f1c9b3d4827a51e0f2c8d94b7a3c16e5082"]
++        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub"); Path(d + "/log").write_text("\n".join(lines) + "\n")
++        env = dict(os.environ, HOME="/home/canaryuser", USER="canaryuser", RETRO_REDACT_NAMES="")
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], env=env, capture_output=True, text=True)
++        self.assertEqual(r.returncode, 0, r.stderr)
++        out = Path(d + "/pub/red").read_text(); red = out.splitlines()
++        for c in ("zzenv", "zzpre", rnd, rnd[::-1]): self.assertNotIn(c, out)
++        self.assertEqual(red[0], "export DB_PASSWORD=<SECRET_1> and OPENAI_API_KEY='<SECRET_2>' ok")  # keys stay, values go
++        self.assertEqual(len(red), len(lines))
++        for keep in (sha, "asia-southeast1", "PATH=/usr/bin", "SECRET_FILE_COUNT=3", "PASS_ENABLED=true"): self.assertIn(keep, red[4])  # false-positive guards
++        self.assertEqual(red[5], lines[5])
++        self.assertTrue(re.match(r"DOPPLER_TOKEN: <SECRET_\d+> and session_id=<SECRET_\d+> ", red[7]))  # keys stay; COOKIE= is taken whole by the header pattern
++        self.assertIn("<SECRET_", red[8]); self.assertTrue(red[8].startswith('text {"password": "<SECRET_'))
++        self.assertEqual(red[9], lines[9])  # UUID, version, date, plain number, short hex stay byte-identical
++        self.assertEqual(red[10], lines[10])
++        self.assertTrue(red[11].startswith("ERROR: DB_PASSWORD=<SECRET_") and "env: API_KEY=<SECRET_" in red[11])
++        self.assertTrue(red[12].startswith('cmd="export DB_PASSWORD=<SECRET_') and "db.password=<SECRET_" in red[12] and "process.env.OPENAI_API_KEY=<SECRET_" in red[12])
++        self.assertIn("commit: e6a00f1c9b3d4827a51e0f2c8d94b7a3c16e5082", red[13])  # a real 40-hex SHA is never a bare secret  # short or non-secret values under secret-word keys (len < 4)
++
++    def test_map_beside_output_refused(self):
++        d = tempfile.mkdtemp(dir=_TMP.name); Path(d + "/log").write_text("x\n")
++        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/red", d + "/map"], capture_output=True, text=True)
++        self.assertNotEqual(r.returncode, 0); self.assertFalse(Path(d + "/red").exists())
++
++if __name__ == "__main__": unittest.main()
+diff -ruN upstream/mattpocock/retro/test_trim.py dev-skills/skills/retro/test_trim.py
+--- upstream/mattpocock/retro/test_trim.py
++++ dev-skills/skills/retro/test_trim.py
+@@ -0,0 +1,33 @@
++import json, subprocess, sys, tempfile, unittest
++from pathlib import Path
++
++
++class TrimTest(unittest.TestCase):
++    def test_formats_and_empty(self):
++        with tempfile.TemporaryDirectory() as d:
++            src, out = Path(d) / 'log', Path(d) / 'out'
++            lines = [{'type': 'user', 'message': {'role': 'user', 'content': 'hello\nworld'}},
++                     {'type': 'assistant', 'message': {'role': 'assistant', 'content': [{'type': 'tool_use'}, {'type': 'text', 'text': 'answer'}]}},
++                     {'type': 'response_item', 'payload': {'type': 'message', 'role': 'user', 'content': [{'type': 'input_text', 'text': 'next'}]}},
++                     {'type': 'response_item', 'payload': {'type': 'function_call', 'role': 'assistant'}}]
++            src.write_text('\n'.join(map(json.dumps, lines)))
++            cmd = [sys.executable, str(Path(__file__).with_name('trim.py')), str(src), str(out)]
++            self.assertEqual(subprocess.run(cmd).returncode, 0)
++            self.assertEqual(out.read_text(), '1\tuser: hello world\n2\tassistant: answer\n3\tuser: next\n')
++            src.write_text('{}\n')
++            self.assertNotEqual(subprocess.run(cmd, capture_output=True).returncode, 0)
++
++    def test_unicode_separator_preserves_log_lines(self):
++        with tempfile.TemporaryDirectory() as d:
++            src, out = Path(d) / 'log', Path(d) / 'out'
++            src.write_text('ignored\u2028ignored\n' + json.dumps({'type': 'user', 'message': {'role': 'user', 'content': 'héllo'}}, ensure_ascii=False), encoding='utf-8')
++            r = subprocess.run([sys.executable, str(Path(__file__).with_name('trim.py')), str(src), str(out)])
++            self.assertEqual(r.returncode, 0)
++            self.assertEqual(out.read_text(encoding='utf-8'), '2\tuser: héllo\n')
++
++    def test_skill_describes_trimmed_file_and_citations(self):
++        text = Path(__file__).with_name('SKILL.md').read_text(encoding='utf-8')
++        self.assertIn('only if trimming was needed', text)
++        self.assertIn('number at the start of each row', text)
++
++if __name__ == '__main__': unittest.main()
+diff -ruN upstream/mattpocock/retro/trim.py dev-skills/skills/retro/trim.py
+--- upstream/mattpocock/retro/trim.py
++++ dev-skills/skills/retro/trim.py
+@@ -0,0 +1,35 @@
++#!/usr/bin/env python3
++"""Extract conversation text from a redacted JSONL session log."""
++import json, os, sys
++from pathlib import Path
++
++
++def main(src, out):
++    rows = []
++    for n, line in enumerate(Path(src).read_text(encoding="utf-8").split("\n"), 1):
++        try: obj = json.loads(line)
++        except ValueError: continue
++        if not isinstance(obj, dict): continue
++        if obj.get('type') in ('user', 'assistant'):
++            msg = obj.get('message', {})
++        elif obj.get('type') == 'response_item' and isinstance(obj.get('payload'), dict) and obj['payload'].get('type') == 'message':
++            msg = obj['payload']
++        else: continue
++        if not isinstance(msg, dict): continue
++        role, content = msg.get('role'), msg.get('content')
++        if role not in ('user', 'assistant'): continue
++        if isinstance(content, str): texts = [content]
++        elif isinstance(content, list):
++            texts = [x.get('text', '') for x in content if isinstance(x, dict) and x.get('type') in ('text', 'input_text', 'output_text')]
++        else: continue
++        for text in texts:
++            if isinstance(text, str) and text.strip(): rows.append(f"{n}\t{role}: {' '.join(text.splitlines())}")
++    if not rows: sys.exit('trim: no conversation text extracted')
++    fd = os.open(out, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
++    os.fchmod(fd, 0o600)
++    with os.fdopen(fd, 'w', encoding='utf-8') as fh: fh.write('\n'.join(rows) + '\n')
++
++
++if __name__ == '__main__':
++    if len(sys.argv) != 3: sys.exit(__doc__)
++    main(*sys.argv[1:])

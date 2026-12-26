@@ -9,7 +9,7 @@ TOOL = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stage-record.py
 d = tempfile.mkdtemp()
 GREEN = [{"name": "gates", "conclusion": "SUCCESS"}, {"name": "ci-required", "conclusion": "SUCCESS"}]
 fake = os.path.join(d, "gh")
-open(fake, "w").write('#!/bin/sh\ncat "$FAKE_PR"\n')
+open(fake, "w").write('#!/bin/sh\nif [ "$1" = api ]; then echo \'{"filename":"hooks/a.py"}\'; else cat "$FAKE_PR"; fi\n')
 os.chmod(fake, os.stat(fake).st_mode | stat.S_IEXEC)
 ev = os.path.join(d, "review.txt"); open(ev, "w").write("No findings\nPASS\n")
 empty = os.path.join(d, "empty.txt"); open(empty, "w").close()
@@ -35,9 +35,13 @@ def receipt(**kw):  # a QA evidence file: the receipt block, then the verdict
     r = {"tests": {"expected": 16, "observed": 16}, "criteria": [{"id": "AC1", "outcome": "pass", "evidence": "out.txt:3"}], "surfaces": list(SURFACES)}
     r.update(kw); f = os.path.join(d, "qa%d.txt" % len(os.listdir(d))); open(f, "w").write("```qa-receipt\n" + json.dumps(r) + "\n```\nPASS\n"); return f
 
-def run(*args, checks=GREEN, sha=SHA, base="develop", output=False, state="OPEN", draft=False, cfg=None, merge=None):
+def run(*args, checks=GREEN, sha=SHA, base="develop", output=False, state="OPEN", draft=False, cfg=None, merge=None, additions=None, deletions=None, repo_name="example-app", head="feat/x"):
     pj = os.path.join(d, "pr.json")
-    json.dump({"headRefOid": sha, "url": "https://github.com/example-org/example-app/pull/5", "statusCheckRollup": checks, "baseRefName": base, "state": state, "isDraft": draft, "headRefName": "feat/x", "title": "Feat X", **({"mergeCommit": {"oid": merge}} if merge else {})}, open(pj, "w"))
+    data = {"headRefOid": sha, "url": "https://github.com/example-org/%s/pull/5" % repo_name, "statusCheckRollup": checks, "baseRefName": base, "state": state, "isDraft": draft, "headRefName": head, "title": "Feat X"}
+    if merge: data["mergeCommit"] = {"oid": merge}
+    if additions is not None: data["additions"] = additions
+    if deletions is not None: data["deletions"] = deletions
+    json.dump(data, open(pj, "w"))
     env = dict(TMPDIR=os.environ["TMPDIR"], PATH=d + os.pathsep + os.environ["PATH"], FAKE_PR=pj, XDG_STATE_HOME=d, DEV_SKILLS_CONFIG=cfg or CFG, DEV_SKILLS_TEST_MODE="1")
     p = subprocess.run([sys.executable, TOOL, *args], capture_output=True, text=True, env=env, cwd=repo)
     return p.stdout if output else p.returncode
@@ -74,7 +78,26 @@ ev_late = os.path.join(d, "review-late.txt"); open(ev_late, "w").write("notes\nS
 check("header not the first line: refused", M("sonnet", "opus", ev_late), 2)
 ev_short = os.path.join(d, "review-short.txt"); open(ev_short, "w").write("SINGLE-PROVIDER REVIEW (weaker\nPASS\n")
 check("partial header: refused", M("sonnet", "opus", ev_short), 2)
-check("reviewer not an agent of the config (codex while only claude): refused", run("record", "review", "5", "--sha", SHA, "--writer", "codex", "--by", "codex", "--writer-model", "gpt-6.1-terra", "--reviewer-model", "gpt-6.1-sol", "--evidence", ev_weak, cfg=one), 2)
+check("reviewer not an agent of the config (codex while only claude): refused", run("record", "review", "5", "--sha", SHA, "--writer", "codex", "--writer-reason", "test", "--by", "codex", "--writer-model", "gpt-6.1-terra", "--reviewer-model", "gpt-6.1-sol", "--evidence", ev_weak, cfg=one), 2)
+# --writer-reason checks (#219)
+check("writer_reason: claude without reason refused", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--by", "gemini", "--evidence", ev), 2)
+check("writer_reason: free text refused", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "fix round by manager", "--by", "gemini", "--evidence", ev), 2)
+check("writer_reason: blank reason refused", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "   \n\t ", "--by", "gemini", "--evidence", ev), 2)
+check("writer_reason: claude with reason accepted", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30\n   small", "--by", "gemini", "--evidence", ev, additions=10, deletions=10), 0)
+check("writer_reason: stored single-line in record", json.load(open(os.path.join(d, "model-guard", "stage-records.json")))["example-app#" + SHA]["review"].get("writer_reason"), "r30 small")
+check("writer_reason: gemini alone needs none", run("record", "review", "5", "--sha", SHA, "--writer", "gemini", "--by", "codex", "--evidence", ev), 0)
+check("writer_reason: gemini alone stores no writer_reason", "writer_reason" in json.load(open(os.path.join(d, "model-guard", "stage-records.json")))["example-app#" + SHA]["review"], False)
+check("writer_reason: gemini+claude needs one", run("record", "review", "5", "--sha", SHA, "--writer", "gemini,claude", "--by", "codex", "--evidence", ev), 2)
+check("writer_reason: gemini+claude with reason accepted", run("record", "review", "5", "--sha", SHA, "--writer", "gemini,claude", "--writer-reason", "r30 small", "--by", "codex", "--evidence", ev, additions=10, deletions=10), 0)
+check("writer_reason: R30 small (20 lines) accepted", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "R30 small change", "--by", "gemini", "--evidence", ev, additions=10, deletions=10), 0)
+check("writer_reason: R30 large (21 lines) refused", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 typo fix", "--by", "gemini", "--evidence", ev, additions=15, deletions=6), 2)
+check("writer_reason: R30 missing counts refused (fail closed)", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "R30 small change", "--by", "gemini", "--evidence", ev), 2)
+check("writer_reason: R30 with default writer listed still checks size", run("record", "review", "5", "--sha", SHA, "--writer", "gemini,claude", "--writer-reason", "R30 small tweak", "--by", "codex", "--evidence", ev, additions=100, deletions=50), 2)
+two = cfg1({"agents": ["claude", "codex"]})
+check("writer_reason: claude+codex config, codex needs none", run("record", "review", "5", "--sha", SHA, "--writer", "codex", "--by", "claude", "--evidence", ev, cfg=two), 0)
+check("writer_reason: claude+codex config, claude needs one", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--by", "codex", "--evidence", ev, cfg=two), 2)
+check("writer_reason: claude+codex config, claude with reason accepted", run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30", "--by", "codex", "--evidence", ev, cfg=two, additions=10, deletions=10), 0)
+check("writer_reason: claude-only config needs none for claude", run(*rv, "--writer-model", "sonnet", "--reviewer-model", "opus", "--evidence", ev_weak, cfg=one), 0)
 check("review with no writer named: refused", run("record", "review", "5", "--sha", SHA, "--by", "codex", "--evidence", ev), 2)
 check("review with empty evidence file: refused", run("record", "review", "5", "--sha", SHA, "--writer", "gemini", "--by", "codex", "--evidence", empty), 2)
 check("review with missing evidence file: refused", run("record", "review", "5", "--sha", SHA, "--writer", "gemini", "--by", "codex", "--evidence", d + "/nope"), 2)
@@ -114,6 +137,17 @@ check("ask on a draft: refused", run("ask", "5", "--sha", SHA, base="main", draf
 check("ask on a closed PR: refused", run("ask", "5", "--sha", SHA, base="main", state="CLOSED"), 2)
 check("ask when every gate passed: recorded", run("ask", "5", "--sha", SHA, base="main"), 0)
 check("ask records the PR number", json.load(open(os.path.join(d, "model-guard", "stage-records.json")))["example-app#" + SHA]["asked"].get("pr"), "5")
+# a project that marks releases by head branch (release_head, ai-dlc): only release/* into the release base is a release PR
+RF = os.path.join(d, "model-guard", "stage-records.json"); allrec = json.load(open(RF)); allrec["HeadRel#" + SHA] = {"review": {}, "qa": {}}; json.dump(allrec, open(RF, "w"))
+HR = dict(repo_name="HeadRel", base="main")
+check("release_head: release/ into main needs the owner", 'owner NEEDED (release PR: run "ask 5 --sha %s"' % SHA in run("status", "5", head="release/v1.2.0", output=True, **HR), True)
+check("release_head: an everyday PR into main has no owner line", "owner" in run("status", "5", head="feat/x", output=True, **HR), False)
+check("release_head: ask on a release/ PR: recorded", run("ask", "5", "--sha", SHA, head="release/v1.2.0", **HR), 0)
+check("release_head: ask on an everyday PR: refused", run("ask", "5", "--sha", SHA, head="feat/x", **HR), 2)
+check("release_head: ask on feature/release/x: refused (prefix only)", run("ask", "5", "--sha", SHA, head="feature/release/x", **HR), 2)
+check("release_head: a merged release PR is not a PROD deploy (no owner check line)", "owner check" in run("status", "5", head="release/v1.2.0", state="MERGED", merge="c" * 40, output=True, **HR), False)
+check("release_head: an unknown head counts as a release (status asks for the owner)", 'owner NEEDED' in run("status", "5", head="", output=True, **HR), True)
+check("release_head: ask on release/ into another base: refused", run("ask", "5", "--sha", SHA, head="release/v1.2.0", repo_name="HeadRel", base="develop"), 2)
 check("review and QA records carry the PR number (the judge reads a record made for an older head)", [json.load(open(os.path.join(d, "model-guard", "stage-records.json")))["example-app#" + SHA][k].get("pr") for k in ("review", "qa")], ["5", "5"])
 check("development status omits owner", "owner " in run("status", "5", output=True), False)
 dbpath = os.path.join(d, "model-guard", "stage-records.json")
@@ -332,8 +366,8 @@ judge = os.path.join(os.path.dirname(os.path.abspath(__file__)), "sdlc-judge.py"
 jcode = "import importlib.util, sys; s = importlib.util.spec_from_file_location('j', sys.argv[1]); m = importlib.util.module_from_spec(s); s.loader.exec_module(m); m.assign(sys.argv[2], 'feat/x', {'next': sys.argv[3], 'allow': False}, True)"
 procs = [subprocess.Popen(c, env=env, cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE) for c in [
     [sys.executable, TOOL, "record", "review", "5", "--sha", SHA, "--writer", "gemini", "--by", "codex", "--evidence", ev],
-    [sys.executable, TOOL, "record", "review", "5", "--sha", SHA, "--writer", "claude", "--by", "codex", "--evidence", ev],
-    [sys.executable, TOOL, "record", "review", "5", "--sha", SHA, "--writer", "claude", "--by", "gemini", "--evidence", ev],
+    [sys.executable, TOOL, "record", "review", "5", "--sha", SHA, "--writer", "gemini", "--by", "codex", "--evidence", ev],
+    [sys.executable, TOOL, "record", "review", "5", "--sha", SHA, "--writer", "codex", "--by", "gemini", "--evidence", ev],
     [sys.executable, TOOL, "record", "qa", "5", "--sha", SHA, "--by", "codex", "--evidence", receipt(), "--criteria", crit1],
     [sys.executable, TOOL, "record", "smoke", "5", "--sha", SHA, "--by", "codex", "--evidence", ev],
 ] + [[sys.executable, "-c", jcode, judge, repo, "x%d" % i] for i in range(5)]]
@@ -360,4 +394,104 @@ try:
 except Exception:
     ok = False
 check("concurrent feature_file and assign preserve all recorded steps", (all(rc == 0 for rc in rcs), ok), (True, True))
+
+# --- Part A (#257): delegate output extraction, check subcommand, note-after-verdict message, cited line past EOF ---
+FIX = os.path.join(os.path.dirname(os.path.abspath(__file__)), "testdata", "delegate-out")
+fix = lambda name: os.path.join(FIX, name)
+NOTE_MSG = "the verdict must be the last line alone; ask the delegate to end with it, or fix the report"
+
+if os.path.exists(dbpath): os.remove(dbpath)
+out = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", fix("agy-pass.json"), output=True)
+check("check review agy-pass: ok and writes no state", (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", fix("agy-pass.json")), out.strip(), os.path.exists(dbpath)), (0, "ok: verdict PASS", False))
+out = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", fix("codex-pass.jsonl"), output=True)
+check("check review codex-pass: ok and writes no state", (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", fix("codex-pass.jsonl")), out.strip(), os.path.exists(dbpath)), (0, "ok: verdict PASS", False))
+check("check review plain text PASS: ok", (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", ev), run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", ev, output=True).strip()), (0, "ok: verdict PASS"))
+
+for prov, ext in (("agy", "json"), ("codex", "jsonl")):
+    p_pass = fix("%s-pass.%s" % (prov, ext))
+    check("record review %s-pass: recorded with original path" % prov, (run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", "gemini" if prov == "agy" else "codex", "--evidence", p_pass, additions=5, deletions=5), json.load(open(dbpath))["example-app#" + SHA]["review"]["evidence"]), (0, p_pass))
+    p_fail = fix("%s-fail.%s" % (prov, ext))
+    o_fail = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_fail, output=True)
+    check("check review %s-fail: refused with FAIL reason" % prov, (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_fail), "last verdict: FAIL" in o_fail), (2, True))
+    check("record review %s-fail: refused" % prov, run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", "gemini" if prov == "agy" else "codex", "--evidence", p_fail, additions=5, deletions=5), 2)
+    p_note = fix("%s-pass-with-note.%s" % (prov, ext))
+    o_note = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_note, output=True)
+    check("check review %s-pass-with-note: refused with offending line and new message" % prov, (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_note), "Note:" in o_note, NOTE_MSG in o_note.lower()), (2, True, True))
+    check("record review %s-pass-with-note: refused" % prov, run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", "gemini" if prov == "agy" else "codex", "--evidence", p_note, additions=5, deletions=5), 2)
+    p_none = fix("%s-no-verdict.%s" % (prov, ext))
+    o_none = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_none, output=True)
+    check("check review %s-no-verdict: refused with verdict reason" % prov, (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_none), NOTE_MSG in o_none.lower()), (2, True))
+    check("record review %s-no-verdict: refused" % prov, run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", "gemini" if prov == "agy" else "codex", "--evidence", p_none, additions=5, deletions=5), 2)
+    p_cut = fix("%s-cutoff.%s" % (prov, ext))
+    o_cut = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_cut, output=True)
+    check("check review %s-cutoff: refused with cut-off reason" % prov, (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", p_cut), "cut off: no complete reply" in o_cut), (2, True))
+    check("record review %s-cutoff: refused" % prov, run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", "gemini" if prov == "agy" else "codex", "--evidence", p_cut, additions=5, deletions=5), 2)
+
+# blocked / errored agy wrappers and incomplete / failed Codex streams: check and record both refuse
+for name, by, want_msg in (
+    ("agy-blocked.json", "gemini", "blocked or failed run: read-only-violation"),
+    ("agy-error-status.json", "gemini", "blocked or failed run: ERROR"),
+    ("codex-no-turn-completed.jsonl", "codex", "cut off: no complete reply"),
+    ("codex-turn-failed.jsonl", "codex", "cut off: no complete reply"),
+):
+    pf = fix(name)
+    oc = run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", pf, output=True)
+    check("check review %s: refused with reason" % name, (run("check", "5", "--stage", "review", "--sha", SHA, "--evidence", pf), want_msg in oc), (2, True))
+    or_ = run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", by, "--evidence", pf, additions=5, deletions=5, output=True)
+    check("record review %s: refused with reason" % name, (run("record", "review", "5", "--sha", SHA, "--writer", "claude", "--writer-reason", "r30 small", "--by", by, "--evidence", pf, additions=5, deletions=5), want_msg in or_), (2, True))
+
+# review-findings accepts wrapped delegate output and refuses cut-off
+check("review-findings on agy-pass: ok", run("review-findings", "5", "--sha", SHA, "--by", "gemini", "--evidence", fix("agy-pass.json")), 0)
+check("review-findings on codex-fail: ok", run("review-findings", "5", "--sha", SHA, "--by", "codex", "--evidence", fix("codex-fail.jsonl")), 0)
+check("review-findings on agy-cutoff: refused", run("review-findings", "5", "--sha", SHA, "--by", "gemini", "--evidence", fix("agy-cutoff.json")), 2)
+
+# agy JSON and Codex JSONL holding a QA report with receipt work through check and record qa
+qa_body = open(qa_ok).read()
+agy_qa = os.path.join(d, "agy-qa.json")
+json.dump({"conversation_id": "00000000-0000-0000-0000-000000000021", "status": "SUCCESS", "response": qa_body, "duration_seconds": 5.0, "num_turns": 1}, open(agy_qa, "w"))
+codex_qa = os.path.join(d, "codex-qa.jsonl")
+open(codex_qa, "w").write(json.dumps({"type": "thread.started", "thread_id": "00000000-0000-0000-0000-000000000022"}) + "\n" + json.dumps({"type": "item.completed", "item": {"id": "item_1", "type": "agent_message", "text": qa_body, "phase": "final_answer"}}) + "\n" + json.dumps({"type": "turn.completed"}) + "\n")
+if os.path.exists(dbpath): os.remove(dbpath)
+o_qa = run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", agy_qa, "--criteria", crit1, output=True)
+check("check qa on agy JSON with receipt: ok and writes no state", (run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", agy_qa, "--criteria", crit1), o_qa.strip(), os.path.exists(dbpath)), (0, "ok: verdict PASS, receipt ok", False))
+check("check qa on codex JSONL with receipt: ok", (run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", codex_qa, "--criteria", crit1), run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", codex_qa, "--criteria", crit1, output=True).strip()), (0, "ok: verdict PASS, receipt ok"))
+check("record qa on agy JSON with receipt: recorded", run("record", "qa", "5", "--sha", SHA, "--by", "gemini", "--evidence", agy_qa, "--criteria", crit1), 0)
+check("record qa on codex JSONL with receipt: recorded", run("record", "qa", "5", "--sha", SHA, "--by", "codex", "--evidence", codex_qa, "--criteria", crit1), 0)
+
+# QA receipt citing a line past the end of an existing evidence file (e.g. line 217 of a 155-line file)
+ev_155 = os.path.join(d, "qa-log-155.txt")
+open(ev_155, "w").write("".join("line %d\n" % i for i in range(1, 156)))
+qa_past_eof = receipt(criteria=[{"id": "AC1", "outcome": "pass", "evidence": ev_155 + ":217"}])
+qa_at_eof = receipt(criteria=[{"id": "AC1", "outcome": "pass", "evidence": ev_155 + ":155"}])
+o_eof = run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_past_eof, "--criteria", crit1, output=True)
+check("check qa citing line 217 of 155-line file: refused", (run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_past_eof, "--criteria", crit1), "only 155 line(s)" in o_eof), (2, True))
+check("record qa citing line 217 of 155-line file: refused", run("record", "qa", "5", "--sha", SHA, "--by", "codex", "--evidence", qa_past_eof, "--criteria", crit1), 2)
+check("check qa citing line 155 of 155-line file: accepted", run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_at_eof, "--criteria", crit1), 0)
+
+# Multi-citation strings with a line past EOF must fall through to scan and be refused
+a_log = os.path.join(d, "a.log")
+open(a_log, "w").write("".join("line %d\n" % i for i in range(1, 156)))
+for multi in ("a.log:217 and a.log:3", "a.log:217, a.log:3"):
+    qa_multi = receipt(criteria=[{"id": "AC1", "outcome": "pass", "evidence": multi}])
+    o_multi = run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_multi, "--criteria", crit1, output=True)
+    check("check qa multi-ref %r: refused" % multi, (run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_multi, "--criteria", crit1), "only 155 line(s)" in o_multi), (2, True))
+    check("record qa multi-ref %r: refused" % multi, run("record", "qa", "5", "--sha", SHA, "--by", "codex", "--evidence", qa_multi, "--criteria", crit1), 2)
+
+# Markdown around a citation must not hide it: backticks and bold stars
+for wrapped in ("`a.log:217`", "**a.log:217**", "see `a.log:217` and `a.log:3`"):
+    qa_wrapped = receipt(criteria=[{"id": "AC1", "outcome": "pass", "evidence": wrapped}])
+    o_wrapped = run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_wrapped, "--criteria", crit1, output=True)
+    check("check qa wrapped ref %r: refused" % wrapped, (run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_wrapped, "--criteria", crit1), "only 155 line(s)" in o_wrapped), (2, True))
+    check("record qa wrapped ref %r: refused" % wrapped, run("record", "qa", "5", "--sha", SHA, "--by", "codex", "--evidence", qa_wrapped, "--criteria", crit1), 2)
+qa_wrapped_ok = receipt(criteria=[{"id": "AC1", "outcome": "pass", "evidence": "`a.log:3` and **a.log:155**"}])
+check("check qa wrapped refs inside the file: accepted", run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_wrapped_ok, "--criteria", crit1), 0)
+
+# Relative citation resolves against evidence folder FIRST, before cwd
+open(os.path.join(d, "same.log"), "w").write("".join("line %d\n" % i for i in range(1, 21)))
+cwd_same = os.path.join(repo, "same.log")
+open(cwd_same, "w").write("".join("line %d\n" % i for i in range(1, 6)))
+qa_rel = receipt(criteria=[{"id": "AC1", "outcome": "pass", "evidence": "same.log:10"}])
+check("check qa relative ref resolves ev_dir before cwd: accepted", run("check", "5", "--stage", "qa", "--sha", SHA, "--evidence", qa_rel, "--criteria", crit1), 0)
+os.remove(cwd_same)
+
 sys.exit(1 if failed else 0)

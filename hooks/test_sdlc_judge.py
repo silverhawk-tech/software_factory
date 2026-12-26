@@ -27,8 +27,8 @@ def transcript(rows):
     return p
 def tool(name, inp): return {"type": "assistant", "message": {"content": [{"type": "tool_use", "name": name, "input": inp}]}}
 PROMPT = {"type": "user", "message": {"content": "go"}}
-def pr(state="OPEN", base="main", checks=(("ci", "SUCCESS"),), repo="dev-skills"):
-    json.dump({"number": 5, "state": state, "isDraft": False, "baseRefName": base, "headRefOid": git("rev-parse", "HEAD"),
+def pr(state="OPEN", base="main", checks=(("ci", "SUCCESS"),), repo="dev-skills", head="feat/x"):
+    json.dump({"number": 5, "state": state, "isDraft": False, "baseRefName": base, "headRefName": head, "headRefOid": git("rev-parse", "HEAD"),
                "url": "https://github.com/o/%s/pull/5" % repo,
                "statusCheckRollup": [{"name": n, "conclusion": c, "status": "COMPLETED" if c else "IN_PROGRESS"} for n, c in checks]}, open(PR, "w"))
 def records(repo="dev-skills", **stages):
@@ -117,6 +117,11 @@ pr(repo="example-app", checks=(("gates", "SUCCESS"), ("ci-required", "SUCCESS"))
 check("release, not asked", run(sid="p5"), 2, "stage-record.py ask", row="R22.ask")
 records(repo="example-app", review=1, qa=1, asked=1); check("release, asked", run(sid="p6"), 0, row="R22.asked")
 records(repo="example-app", review=1, qa=1, asked=1, owner=1); check("release, approved", run(sid="p7"), 2, "approved by the owner", row="R22.approved")
+# release_head: only release/* into main is a release PR; an everyday PR into main stays a development PR
+pr(repo="HeadRel", head="release/v1.2.0"); records(repo="HeadRel", review=1, qa=1)
+check("release_head: a release/ PR, not asked", run(sid="p7a"), 2, "stage-record.py ask", row="R22.ask")
+pr(repo="HeadRel", head="feat/x"); records(repo="HeadRel", review=1, qa=1)
+check("release_head: an everyday PR into main is a development PR", run(sid="p7b"), 2, "merge it yourself", row="R21.merge")
 pr(state="MERGED"); check("merged", run(sid="p8"), 0, row="R33.closed")
 check("merged and clean wins over waiting on another session (done, so the watch can end)", run([PROMPT, tool("mcp__ccd_session__start_session", {"wake_when_done": True, "prompt": "x"})], sid="p9"), 0, row="R33.closed")
 # found by the Gemini review (2026-12-04)
@@ -186,6 +191,15 @@ FW_OFF_OTHER = tool("mcp__manager-watch__feature_watch", {"action": "off", "name
 FW_OFF_MIX = tool("mcp__manager-watch__feature_watch", {"action": "off", "cwd": WORK, "branch": "feat/other"})
 pr(state="MERGED"); check("off with a matching cwd but another branch keeps the registration", run([PROMPT, EDIT_OTHER, FW_ON, FW_OFF_MIX], cwd=WORK, sid="reg6"), 0, row="R33.closed"); pr()
 pr(state="MERGED"); check("off naming another Feature keeps the registration", run([PROMPT, EDIT_OTHER, FW_ON, FW_OFF_OTHER], cwd=WORK, sid="reg5"), 0, row="R33.closed"); pr()
+FW_ON_SESS = tool("mcp__manager-watch__feature_watch", {"action": "on", "branch": "feat/reg", "cwd": WORK, "session": "local_s1"})
+FW_OFF_REFUSED = tool_id("mcp__manager-watch__feature_watch", {"action": "off"}, "off1")
+FW_OFF_REFUSED_RES = {"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "off1", "content": "feature_watch off: nothing removed. (no watches for this session)"}]}}
+FW_OFF_SESS = tool("mcp__manager-watch__feature_watch", {"action": "off", "session": "local_other"})
+pr(state="MERGED"); check("off whose result says nothing removed keeps the registration", run([PROMPT, EDIT_OTHER, FW_ON, FW_OFF_REFUSED, FW_OFF_REFUSED_RES], cwd=WORK, sid="reg7"), 0, row="R33.closed"); pr()
+pr(state="MERGED"); check("off with another session keeps the registration", run([PROMPT, EDIT_OTHER, FW_ON_SESS, FW_OFF_SESS], cwd=WORK, sid="reg8"), 0, row="R33.closed"); pr()
+FW_ON_X = tool("mcp__manager-watch__feature_watch", {"action": "on", "name": "x", "branch": "feat/reg", "cwd": WORK})
+FW_OFF_X = tool("mcp__manager-watch__feature_watch", {"action": "off", "name": "x", "branch": "feat/other"})
+pr(state="MERGED"); check("off with matching name ignores another branch and clears the registration", run([PROMPT, EDIT_OTHER, FW_ON_X, FW_OFF_X], cwd=WORK, sid="reg9"), 2, "not pushed", row="R32.unpushed"); pr()
 
 # R04: an orphan working in this checkout
 subprocess.run(["sh", "-c", "setsid sleep 40 >/dev/null 2>&1 &"], cwd=WORK); time.sleep(0.5)
@@ -233,7 +247,7 @@ check("R01 not for a denial in an earlier turn", run([tool_id("Bash", {"command"
 COMPACT = {"type": "system", "subtype": "compact_boundary", "content": "Conversation compacted"}
 check("R02 compacted, nothing re-checked since", run([COMPACT, PROMPT, tool("Edit", {"file_path": "a"})], sid="w2"), 2, "re-anchor", row="R02")
 check("R02 re-checked with git status", run([COMPACT, PROMPT, tool("Bash", {"command": "git status --short"})], sid="w2b"), 2, "merge it yourself", row="R21.merge")
-check("R02 re-checked from STATE.md", run([COMPACT, tool("Read", {"file_path": "/x/docs/STATE.md"})], sid="w2c"), 2, "merge it yourself", row="R21.merge")
+check("R02 reading STATE.md alone still needs a re-anchor", run([COMPACT, tool("Read", {"file_path": "/x/docs/STATE.md"})], sid="w2c"), 2, "re-anchor", row="R02")
 check("R02 no compaction", run([PROMPT, tool("Edit", {"file_path": "a"})], sid="w2d"), 2, "merge it yourself", row="R21.merge")
 pr(checks=())
 MON = tool("mcp__ccd_pr__set_monitor", {"enabled": True})
@@ -274,7 +288,7 @@ r = run([PROMPT, MON, said("CI looks queued, checking."), tool("Bash", {"command
 open(os.path.join(WORK, "src.txt"), "a").write("dirty\n"); r = run([PROMPT, MON, said("CI is queued.")], sid="v5c"); expect("R08 not on a dirty tree: row %s" % last_row(), last_row() != "R08"); git("checkout", "-q", "--", ".")
 pr(); records(review=1, qa=1)
 check("R02 re-checked with git options", run([COMPACT, PROMPT, tool("Bash", {"command": "git --no-pager -C '/a b' status"})], sid="v6"), 2, "merge it yourself", row="R21.merge")
-check("R02 re-checked by reading STATE.md in a shell", run([COMPACT, PROMPT, tool("Bash", {"command": "tail -20 docs/STATE.md"})], sid="v6b"), 2, "merge it yourself", row="R21.merge")
+check("R02 reading STATE.md in a shell still needs a re-anchor", run([COMPACT, PROMPT, tool("Bash", {"command": "tail -20 docs/STATE.md"})], sid="v6b"), 2, "re-anchor", row="R02")
 p0 = os.path.join(T, "odd.jsonl"); open(p0, "w").write("null\n" + json.dumps({"type": "assistant", "message": "raw"}) + "\n" + json.dumps({"type": "assistant", "message": {"content": [{"type": "text", "text": None}, {"type": "tool_use", "id": ["x"], "input": "raw"}, "junk"]}}) + "\n")
 h0 = {"session_id": "v7", "cwd": WORK, "transcript_path": p0, "hook_event_name": "Stop"}
 check("odd transcript rows do not crash the judge", subprocess.run([sys.executable, J], input=json.dumps(h0), capture_output=True, text=True, env=ENV), 2, "merge it yourself", row="R21.merge")
@@ -460,6 +474,32 @@ expect("the Stop hook does not create a state file", not os.path.exists(SF))
 json.dump({"branch": "feat/x", "next": "old"}, open(SF, "w")); run(sid="nf2")
 expect("the Stop hook refreshes an existing state file", sf()["next"] != "old")
 os.remove(SF)
+# Bug 1: tracked .aidlc/<branch>.json modified or committed alone after merge must not block R33.closed
+B = git("branch", "--show-current")
+os.makedirs(os.path.dirname(SF), exist_ok=True)
+json.dump({"branch": B, "next": "old"}, open(SF, "w")); git("add", SF); git("commit", "-qm", "track state"); git("push", "-q")
+pr(state="MERGED"); records(review=1, qa=1)
+json.dump({"branch": B, "next": "step1"}, open(SF, "w"))
+check("tracked state file modified after merge is R33.closed", run(sid="b1a"), 0, row="R33.closed")
+cli({"subsession_idle_min": 5})
+check("judge run twice with a different next step stays not dirty", run(sid="b1b"), 0, row="R33.closed")
+open(os.path.join(WORK, "a.txt"), "a").write("other\n")
+check("state file plus another file is R32.dirty", run(sid="b1c"), 2, "uncommitted", row="R32.dirty")
+git("checkout", "-q", "--", "a.txt")
+OTHER_SF = os.path.join(WORK, ".aidlc", "other.json")
+json.dump({"branch": "other"}, open(OTHER_SF, "w")); git("add", OTHER_SF); json.dump({"branch": "other", "next": "unstaged"}, open(OTHER_SF, "w"))
+check("another .aidlc file is R32.dirty", run(sid="b1d"), 2, "uncommitted", row="R32.dirty")
+git("rm", "-qf", OTHER_SF)
+json.dump({"branch": B, "next": "committed"}, open(SF, "w")); git("add", SF); git("commit", "-qm", "state only")
+check("state-only local commit after merge is R33.closed", run(sid="b1e"), 0, row="R33.closed")
+d = json.load(open(PR)); d["state"] = "OPEN"; json.dump(d, open(PR, "w"))
+check("state-only commit with an OPEN PR is still R32.unpushed", run(sid="b1f"), 2, "not pushed", row="R32.unpushed")
+d = json.load(open(PR)); d["state"] = "MERGED"; json.dump(d, open(PR, "w"))
+open(os.path.join(WORK, "a.txt"), "a").write("real\n"); git("commit", "-qam", "real commit")
+check("state commit plus a real commit after merge is still blocked", run(sid="b1g"), 2, "not pushed", row="R32.unpushed")
+git("reset", "-q", "--hard", "HEAD~2")
+git("rm", "-qf", SF); git("commit", "-qm", "drop state"); git("push", "-q")
+pr(); records(review=1, qa=1)
 expect("R12 not idle", cli({"subsession_idle_min": 1})["row"] == "R21")
 # --check reads the folder it is given and nothing the transcript wandered into; no branch read is not "nothing left"
 other = os.path.join(T, "other"); subprocess.run(["git", "clone", "-q", os.path.join(T, "origin.git"), other]); subprocess.run(["git", "checkout", "-qb", "feat/o"], cwd=other)

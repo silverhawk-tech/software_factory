@@ -35,7 +35,7 @@ BEFORE claiming any status or expressing satisfaction:
 Skip any step = lying, not verifying
 ```
 
-Where `scripts/prepush.sh` exists, it is the FULL command; partial reruns do not count.
+Where the project has `scripts/prepush.sh`, it is the FULL command (run it with `TMPDIR` and `XDG_STATE_HOME` in the scratch dir and read its last line: a `not run` step is not a pass, say which); partial reruns do not count. Projects without one keep using their suite commands as today.
 
 ## Common Failures
 

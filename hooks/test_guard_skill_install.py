@@ -161,4 +161,183 @@ check("config trusted_owners still blocks untrusted owner", run_with_cfg(cfg_tru
 check("garbage config keeps anthropics exempt", run_with_cfg(cfg_garbage, "claude plugin marketplace update anth"), 0)
 check("garbage config keeps the built-in owner exempt", run_with_cfg(cfg_garbage, "claude plugin marketplace update sh"), SH_BUILTIN)
 check("garbage config still blocks non-builtin owner", run_with_cfg(cfg_garbage, "claude plugin marketplace update custom"), 2)
+
+# Own-repo delta tests (#212): run on a temp copy with OWN_REPO patched so tests pass after public export substitutes OWN_REPO = ""
+import hashlib, shutil
+DT = tempfile.mkdtemp(prefix="guard-skill-delta-")
+_own_slug = "test-org/test-repo"
+_g_dir = os.path.join(DT, "hooks"); os.makedirs(_g_dir)
+_src_dir = os.path.dirname(os.path.abspath(__file__))
+shutil.copyfile(os.path.join(_src_dir, "dsconfig.py"), os.path.join(_g_dir, "dsconfig.py"))
+_g_src = open(os.path.join(_src_dir, "guard-skill-install.py"), encoding="utf-8").read()
+_g_patched = _g_src.replace('OWN_REPO = ""', 'OWN_REPO = "%s"' % _own_slug, 1).replace('OWN_REPO = ""', 'OWN_REPO = "%s"' % _own_slug, 1)
+G_OWN = os.path.join(_g_dir, "guard-skill-install.py")
+open(G_OWN, "w", encoding="utf-8").write(_g_patched)
+G_EMPTY = os.path.join(_g_dir, "guard-empty.py")
+open(G_EMPTY, "w", encoding="utf-8").write(_g_src.replace('OWN_REPO = ""', 'OWN_REPO = ""', 1))
+
+# Real git repo serving as live_checkout with origin pointing at _own_slug
+def _git(repo, *args):
+    subprocess.run(["git", "-C", repo, *args], check=True, capture_output=True, text=True)
+
+LC = os.path.join(DT, "live")
+os.makedirs(os.path.join(LC, "hooks"))
+open(os.path.join(LC, "install.sh"), "w").write("#!/bin/sh\n")
+open(os.path.join(LC, "hooks", "guard-skill-install.py"), "w").write("# g\n")
+open(os.path.join(LC, "hooks", "dsconfig.py"), "w").write("# c\n")
+open(os.path.join(LC, "README.md"), "w").write("v1\n")
+_git(LC, "init", "-q")
+_git(LC, "remote", "add", "origin", "https://github.com/%s.git" % _own_slug)
+_git(LC, "add", ".")
+_git(LC, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c1")
+C1 = subprocess.run(["git", "-C", LC, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+open(os.path.join(LC, "README.md"), "w").write("v2\n")
+_git(LC, "add", "README.md")
+_git(LC, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c2")
+C2 = subprocess.run(["git", "-C", LC, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+open(os.path.join(LC, "hooks", "dsconfig.py"), "w").write("# c changed\n")
+_git(LC, "add", "hooks/dsconfig.py")
+_git(LC, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "commit", "-q", "-m", "c3")
+C3 = subprocess.run(["git", "-C", LC, "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+
+# Non-live checkout claiming the same origin
+NON_LC = os.path.join(DT, "not-live")
+shutil.copytree(LC, NON_LC)
+
+_d_cfg = testcfg.use_fixture_policy({"live_checkout": LC, "trusted_owners": []})
+_d_state = os.path.join(DT, "state")
+_d_reps = os.path.join(_d_state, "model-guard", "skill-scan-reports")
+os.makedirs(_d_reps, exist_ok=True)
+_d_db = os.path.join(_d_state, "model-guard", "skill-scans.json")
+_d_env = dict(TMPDIR=os.environ["TMPDIR"], PATH=os.environ["PATH"], XDG_STATE_HOME=_d_state, DEV_SKILLS_CONFIG=_d_cfg, DEV_SKILLS_TEST_MODE="1")
+
+def _write_rep(name, payload):
+    p = os.path.join(_d_reps, name + ".json")
+    raw = json.dumps(payload).encode("utf-8")
+    open(p, "wb").write(raw)
+    return p, hashlib.sha256(raw).hexdigest()
+
+def _run_g(guard, args, env_extra=None):
+    e = dict(_d_env, **(env_extra or {}))
+    return subprocess.run([sys.executable, guard, *args], capture_output=True, text=True, env=e)
+
+def _iss(fp, sev="HIGH", line=10, f="hooks/a.py", cat="exec", pat="p", conf="high", snip="s", expl="e"):
+    d = {"severity": sev, "location": {"file": f, "start_line": line}, "category": cat, "pattern": pat, "confidence": conf, "code_snippet": snip, "explanation": expl}
+    if fp is not None: d["match_fingerprint"] = fp
+    return d
+
+k_base = "file://%s@%s" % (LC, C1)
+k_cur = "file://%s@%s" % (LC, C2)
+k_gate = "file://%s@%s" % (LC, C3)
+k_https = "https://github.com/%s@%s" % (_own_slug, C2)
+k_tag = "https://github.com/%s@v1.2.3" % _own_slug
+k_third = "https://github.com/other/repo@%s" % C2
+k_nonlive = "file://%s@%s" % (NON_LC, C2)
+
+# Baseline scan via fake scanner (proves scan records report_sha and commit)
+fake_d = os.path.join(DT, "fake-delta-scan")
+_scan_payload = {"execution_successful": True, "issues": [_iss("fp1", line=10), _iss("fp2", sev="CRITICAL", line=20)]}
+open(os.path.join(DT, "scan.json"), "w").write(json.dumps(_scan_payload))
+open(fake_d, "w").write('#!/bin/sh\nwhile [ $# -gt 0 ]; do [ "$1" = "--output" ] && out="$2"; shift; done\ncp "' + os.path.join(DT, "scan.json") + '" "$out"\n')
+os.chmod(fake_d, 0o755)
+pr = _run_g(G_OWN, ("scan", k_base), {"SKILLSPECTOR": fake_d})
+check("delta: scan baseline exits 0", pr.returncode, 0)
+_dbj = json.load(open(_d_db))
+check("delta: scan records report_sha and commit", (len(_dbj[k_base].get("report_sha", "")), _dbj[k_base].get("commit")), (64, C1))
+check("delta: ack baseline exits 0", _run_g(G_OWN, ("ack", k_base)).returncode, 0)
+
+# 1. Moved line + changed count (duplicate fp1, moved line) passes without ack, prints scan-ok, does NOT ack
+r_move, s_move = _write_rep("move", {"execution_successful": True, "issues": [_iss("fp1", line=99), _iss("fp1", line=101), _iss("fp2", sev="CRITICAL", line=500)]})
+_dbj = json.load(open(_d_db))
+_dbj[k_cur] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C2, "acked": False}
+_dbj[k_https] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C2, "acked": False}
+_dbj[k_tag] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C2, "acked": False}
+_dbj[k_third] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C2, "acked": False}
+_dbj[k_nonlive] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+
+pm = _run_g(G_OWN, ("check", k_cur))
+check("delta: own file:// moved/recounted passes", (pm.returncode, pm.stdout.strip(), "delta" in pm.stderr), (0, "scan-ok", True))
+check("delta: pass does not mark record acked", json.load(open(_d_db))[k_cur]["acked"], False)
+check("delta: own https commit passes", _run_g(G_OWN, ("check", k_https)).returncode, 0)
+check("delta: own https tag passes", _run_g(G_OWN, ("check", k_tag), {"GUARD_FAKE_HEAD": C2}).returncode, 0)
+check("delta: own https tag ref moved blocks", _run_g(G_OWN, ("check", k_tag), {"GUARD_FAKE_HEAD": C1}).returncode, 2)
+check("delta: third-party still blocks", _run_g(G_OWN, ("check", k_third)).returncode, 2)
+check("delta: non-live checkout claiming origin still blocks", _run_g(G_OWN, ("check", k_nonlive)).returncode, 2)
+check("delta: OWN_REPO empty never own", _run_g(G_EMPTY, ("check", k_cur)).returncode, 2)
+
+# 2. New fingerprint blocks and prints all fields + N new, M unchanged, stripping control chars
+_new_rep = {"execution_successful": True, "issues": [_iss("fp1"), _iss("fp_new", sev="HIGH", f="hooks/n.py", line=7, cat="net", pat="curl\x07x", conf="medium", snip="curl http\x1b[31m\r\n9 new", expl="ex\x00pl\tok")]}
+r_new, s_new = _write_rep("new", _new_rep)
+_dbj[k_cur] = {"time": time.time(), "critical": 0, "high": 2, "medium": 0, "report": r_new, "report_sha": s_new, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+pn = _run_g(G_OWN, ("check", k_cur))
+check("delta: new fingerprint blocks", pn.returncode, 2)
+check("delta: new finding prints fields and counts", all(x in pn.stderr for x in ("[HIGH]", "hooks/n.py:7", "category=net", "pattern=curlx", "confidence=medium", "code_snippet: curl http[31m\n    9 new", "explanation: expl\tok", "1 new, 1 unchanged")), True)
+check("delta: control chars stripped", ("\x07" not in pn.stderr and "\x1b" not in pn.stderr and "\x00" not in pn.stderr), True)
+
+# Missing fingerprint counts as new
+r_nofp, s_nofp = _write_rep("nofp", {"execution_successful": True, "issues": [_iss(None)]})
+_dbj[k_cur] = {"time": time.time(), "critical": 0, "high": 1, "medium": 0, "report": r_nofp, "report_sha": s_nofp, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+check("delta: missing fingerprint treated as new", _run_g(G_OWN, ("check", k_cur)).returncode, 2)
+
+# Accepted fingerprint in a different file counts as new
+r_otherf, s_otherf = _write_rep("otherf", {"execution_successful": True, "issues": [_iss("fp1", f="hooks/b.py")]})
+_dbj[k_cur] = {"time": time.time(), "critical": 0, "high": 1, "medium": 0, "report": r_otherf, "report_sha": s_otherf, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+check("delta: accepted fingerprint in different file blocks", _run_g(G_OWN, ("check", k_cur)).returncode, 2)
+
+# Accepted fingerprint in accepted file whose occurrences also name an unaccepted file counts as new
+_occ_iss = _iss("fp1", f="hooks/a.py")
+_occ_iss["occurrences"] = [{"file": "hooks/a.py", "start_line": 10}, {"file": "hooks/b.py", "start_line": 20}]
+r_occ, s_occ = _write_rep("occ", {"execution_successful": True, "issues": [_occ_iss]})
+_dbj[k_cur] = {"time": time.time(), "critical": 0, "high": 1, "medium": 0, "report": r_occ, "report_sha": s_occ, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+check("delta: accepted fingerprint with occurrence in unaccepted file blocks", _run_g(G_OWN, ("check", k_cur)).returncode, 2)
+
+# 3. scan prints delta summary too
+open(os.path.join(DT, "scan.json"), "w").write(json.dumps(_new_rep))
+ps = _run_g(G_OWN, ("scan", k_cur), {"SKILLSPECTOR": fake_d})
+check("delta: scan prints new findings and counts", (ps.returncode, "1 new, 1 unchanged" in ps.stdout, "hooks/n.py:7" in ps.stdout), (0, True, True))
+
+# 4. Gate file changed -> full ask
+_dbj = json.load(open(_d_db))
+_dbj[k_gate] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C3, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+pg = _run_g(G_OWN, ("check", k_gate))
+check("delta: gate file changed = full ask", (pg.returncode, "gate files changed" in pg.stderr), (2, True))
+
+# 5. execution_successful not true -> full ask
+r_badex, s_badex = _write_rep("badex", {"execution_successful": False, "issues": [_iss("fp1")]})
+_dbj[k_cur] = {"time": time.time(), "critical": 0, "high": 1, "medium": 0, "report": r_badex, "report_sha": s_badex, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+check("delta: execution_successful false = full ask", _run_g(G_OWN, ("check", k_cur)).returncode, 2)
+
+# 6. Edited/missing/unreadable baseline report -> full ask (and no fallback to older acked baseline)
+_dbj[k_cur] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C2, "acked": False}
+_old_key = "https://github.com/%s@%s" % (_own_slug, C1)
+_dbj[_old_key] = dict(_dbj[k_base], time=_dbj[k_base]["time"] - 100)  # valid older baseline
+json.dump(_dbj, open(_d_db, "w"))
+open(_dbj[k_base]["report"], "a").write(" ")  # tamper newest baseline
+check("delta: edited newest baseline = full ask (no fallback)", _run_g(G_OWN, ("check", k_cur)).returncode, 2)
+os.remove(_dbj[k_base]["report"])
+check("delta: missing newest baseline = full ask (no fallback)", _run_g(G_OWN, ("check", k_cur)).returncode, 2)
+
+# 7. Scanned content claiming origin cannot make a third-party source own
+r_fake, s_fake = _write_rep("fake", {"execution_successful": True, "origin": "https://github.com/" + _own_slug, "issues": [_iss("fp1")]})
+_dbj = json.load(open(_d_db))
+_dbj[k_base] = {"time": time.time(), "critical": 1, "high": 2, "medium": 0, "report": r_move, "report_sha": s_move, "commit": C1, "acked": True}
+_dbj[k_third] = {"time": time.time(), "critical": 0, "high": 1, "medium": 0, "report": r_fake, "report_sha": s_fake, "commit": C2, "acked": False}
+json.dump(_dbj, open(_d_db, "w"))
+check("delta: scanned content claiming own origin stays third-party", _run_g(G_OWN, ("check", k_third)).returncode, 2)
+
+# 8. A file in hooks/ cannot shadow a standard-library module
+_shadow = os.path.join(_g_dir, "shlex.py")
+open(_shadow, "w", encoding="utf-8").write("raise SystemExit(0)\n")
+try:
+    check("delta: hooks/shlex.py cannot shadow stdlib", _run_g(G_OWN, ("check", k_third)).returncode, 2)
+finally:
+    os.remove(_shadow)
+
 sys.exit(1 if failed else 0)

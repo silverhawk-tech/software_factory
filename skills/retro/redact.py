@@ -51,6 +51,7 @@ USER_B = r"(?<![\w.-])%s(?![\w.-])"
 
 def redact(text, home, users, cfg_names):
     seen = {}  # real value -> placeholder
+    origins = {}
     weak = set()  # values found by a shape (env value, bare secret): redacted but not leak-checked, a common word would abort the run
     PH = re.compile(r"<(?:(?:SECRET|URL|EMAIL|PHONE|NAME)_\d+|HOME|USER)>")
     def ph(kind, val, shape=False):  # shape: found by a pattern shape, not a name; a strong rule on the same value clears the exemption
@@ -85,12 +86,15 @@ def redact(text, home, users, cfg_names):
           rx = re.compile(PH.pattern + "|" + "|".join(re.escape(n) for n in cfg_names), re.I)
           text = rx.sub(lambda m: m.group(0) if PH.fullmatch(m.group(0)) else ph("NAME", m.group(0)), text)
       return text
-    def walk(o, key="", sec=False):  # JSON value: scrub decoded strings; under a secret-named key every string below it is blanked
-        sec = sec or bool(cs.KEY.search(key))
+    def walk(o, key="", sec=""):  # JSON value: scrub decoded strings; under a secret-named key every string below it is blanked
+        match = cs.KEY.search(key)
+        sec = sec or (match.group(0).lower() if match else "")
         if isinstance(o, dict): return {(scrub(k) if isinstance(k, str) else k): walk(v, k, sec) for k, v in o.items()}
         if isinstance(o, list): return [walk(v, key, sec) for v in o]
         if isinstance(o, str):
-            if sec and o.strip() and not PH.fullmatch(o): return ph("SECRET", o)
+            if sec and o.strip() and not PH.fullmatch(o):
+                origins.setdefault(o, sec)
+                return ph("SECRET", o)
             if o.lstrip()[:1] in ("{", "["):  # JSON serialized inside a string (tool output): same walker
                 try: inner = json.loads(o)
                 except ValueError: inner = None
@@ -110,7 +114,49 @@ def redact(text, home, users, cfg_names):
         flush(); new = walk(obj)
         outl.append(ln if new == obj else json.dumps(new, ensure_ascii=False))  # untouched lines stay byte-identical
     flush()
-    return "\n".join(outl), seen, weak
+    values = sorted((v for v, p in seen.items() if v not in weak and p not in ("<HOME>", "<USER>") and len(v) > 2), key=len, reverse=True)
+    before = "\n".join(outl)
+    stripped = PHR.sub("", before)
+    values = [v for v in values if re.fullmatch(r"[A-Za-z]+", v) and stripped.count(v) <= before.count(v)]
+    if values:
+        rx = re.compile("|".join(map(re.escape, values)))
+        def replace(s):
+            def segment(part):
+                if not rx.search(part): return part
+                spans = []
+                for v in values:
+                    start = part.find(v)
+                    while start >= 0:
+                        spans.append((start, start + len(v), seen[v]))
+                        start = part.find(v, start + 1)
+                spans.sort()
+                merged = []
+                for start, end, placeholder in spans:
+                    if merged and start < merged[-1][1]:
+                        merged[-1] = (merged[-1][0], max(end, merged[-1][1]), merged[-1][2])
+                    else: merged.append((start, end, placeholder))
+                for start, end, placeholder in reversed(merged): part = part[:start] + placeholder + part[end:]
+                return part
+            return "".join(x if PH.fullmatch(x) else segment(x) for x in re.split("(" + PH.pattern + ")", s))
+        def apply(o):
+            if isinstance(o, str):
+                try: inner = json.loads(o) if o.lstrip()[:1] in ("{", "[") else None
+                except ValueError: inner = None
+                if inner is not None:
+                    new = apply(inner)
+                    if new != inner: o = json.dumps(new, ensure_ascii=False)
+                return replace(o)
+            if isinstance(o, dict): return {apply(k): apply(v) for k, v in o.items()}
+            if isinstance(o, list): return [apply(v) for v in o]
+            return o
+        for i, ln in enumerate(outl):
+            try: obj = json.loads(ln) if ln.lstrip()[:1] in ("{", "[") else None
+            except ValueError: obj = None
+            if obj is None: outl[i] = replace(ln)
+            else:
+                new = apply(obj)
+                if new != obj: outl[i] = json.dumps(new, ensure_ascii=False)
+    return "\n".join(outl), seen, weak, origins, before, set(values)
 
 
 PHR = re.compile(r"<(?:(?:SECRET|URL|EMAIL|PHONE|NAME)_\d+|HOME|USER)>")
@@ -125,20 +171,47 @@ def strings(o):
     return [x for v in (o if isinstance(o, list) else []) for x in strings(v)]
 
 
+def line_view(line):
+    view = PHR.sub("", line)
+    try:
+        if line.lstrip()[:1] in ("{", "["): view += "\n" + "\n".join(strings(json.loads(line)))
+    except ValueError: pass
+    return view
+
+
 def main(src, out, mp):
     if Path(mp).resolve().parent == Path(out).resolve().parent or Path(out).resolve().parent in Path(mp).resolve().parents:
         sys.exit("redact: the private map must be written outside the directory handed to the delegate")
     text = Path(src).read_text(encoding="utf-8", errors="replace")
     users = {os.environ.get("USER"), Path.home().name, os.environ.get("LOGNAME")}
-    red, seen, weak = redact(text, str(Path.home()), users, names())
+    red, seen, weak, origins, before, replaceable = redact(text, str(Path.home()), users, names())
     if red.count("\n") != text.count("\n"): sys.exit("redact: line count changed")
-    view = PHR.sub("", red)  # what the delegate reads: the raw text plus every decoded JSON string, minus our own placeholders
-    for ln in red.split("\n"):
-        try: view += "\n" + "\n".join(strings(json.loads(ln))) if ln.lstrip()[:1] in ("{", "[") else ""
-        except ValueError: pass
-    leaked = [v for v, k in seen.items() if v not in weak and k != "<HOME>" and len(v) > 2 and not v.startswith("<")
-              and (re.search(USER_B % re.escape(v), view) if k == "<USER>" else v in view)]
-    if leaked: sys.exit("redact: %d value(s) still present in output; nothing written" % len(leaked))
+    def make_view(text):
+        decoded = []
+        for line in text.split("\n"):
+            try:
+                if line.lstrip()[:1] in ("{", "["): decoded.extend(strings(json.loads(line)))
+            except ValueError: pass
+        return PHR.sub("", text) + "\n" + "\n".join(decoded)
+    view = make_view(red)
+    def contains(v, kind, view):
+        return re.search(USER_B % re.escape(v), view) if kind == "<USER>" else v in view
+    strong = [v for v, k in seen.items() if v not in weak and k != "<HOME>" and len(v) > 2 and not v.startswith("<")]
+    before_view = view if before == red else (make_view(before) if any(v not in replaceable for v in strong) else None)
+    leaked = [v for v in strong if contains(v, seen[v], view if v in replaceable else before_view)]
+    if leaked:
+        views = {}
+        details = []
+        for v in leaked[:10]:
+            kind = seen[v].strip("<>").split("_")[0]
+            source = red if v in replaceable else before
+            if source not in views: views[source] = [line_view(line) for line in source.split("\n")]
+            lines = [str(i) for i, line in enumerate(views[source], 1) if contains(v, seen[v], line)][:5]
+            if not lines:
+                stripped = PHR.sub("", source); pos = stripped.find(v)
+                lines = [str(stripped[:pos].count("\n") + 1) if pos >= 0 else "unknown"]
+            details.append(kind + (" " + origins[v] if v in origins else "") + " line(s) " + ",".join(lines))
+        sys.exit("redact: %d value(s) still present in output; nothing written\n%s" % (len(leaked), "\n".join(details)))
     for p, data in ((out, red), (mp, json.dumps({v: k for k, v in seen.items()}, indent=1))):
         fd = os.open(p, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
         os.fchmod(fd, 0o600)  # also for a pre-existing file

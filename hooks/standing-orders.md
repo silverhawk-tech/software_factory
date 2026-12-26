@@ -9,4 +9,4 @@ STANDING ORDERS (re-injected after every compaction; source: dev-skills/hooks/st
 - Long jobs (gate, QA, delegate CLI): Bash `run_in_background: true` with `timeout` (25m delegate, 45m gate), never nohup/&; the job's end wakes you. Never end a turn with your Feature unfinished and nothing set to wake you (`sdlc-judge` blocks it): take the next step yourself, or ask the owner only what is on the owner's list.
 - Never start the next Feature unasked; a question is not a go-ahead.
 - Temp files: make them with `mktemp -d` or Python `tempfile` (they land in the session's own TMPDIR), never a fixed /tmp name, and remove them when the step ends (`trap 'rm -rf "$d"' EXIT`, `TemporaryDirectory`). Test self-checks start with `import testtmp`.
-- Retro: at the end of every Feature, after the smoke or the merge, ask the owner "Run a retro?"; run the retro skill only on a yes.
+- Retro: When the config’s `retro` is `auto`, run the retro yourself without asking; otherwise ask "Run a retro?" and run it only on yes.

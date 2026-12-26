@@ -6,16 +6,20 @@ Work in a throwaway git worktree at exactly `<40-hex sha>`, do not edit tracked 
 CI: <check names> green on <sha> at <time>
 <!-- Manager fills from `gh pr checks`. -->
 
+## Pre-QA write probe (manager runs before spending the full brief)
+- Before launching the full QA brief, run a tiny Codex probe in `<worktree>`: write one file inside `<worktree>/.qa-scratch/` (e.g. `<worktree>/.qa-scratch/probe.txt`), read it back, and print its content.
+- The probe must succeed; if it fails, fix the brief or report the sandbox limit instead of spending the full QA run.
+
 ## Sandbox limits (Codex QA sandbox)
-- Writable: the checkout and the scratch dir `<scratch, e.g. /tmp/qa-<sha7>>` only. `.git` is read-only: every git write (checkout, restore, stash, commit) silently fails (index.lock: Read-only file system). Never use git to undo anything.
-- Any surface that writes state (stamps, caches, logs) gets `export XDG_STATE_HOME=<scratch>/state XDG_CACHE_HOME=<scratch>/cache` before it runs; checked-in step scripts set it themselves. A `Read-only file system` error on a path outside both dirs is a brief defect: report it as `cannot-reach:` with the path, do not work around it.
+- Writable: `<worktree>` and `TMPDIR=<tmpdir outside the checkout>` (a folder outside the checkout named by the manager in the brief), with scratch and evidence files in the gitignored folder `<worktree>/.qa-scratch/` (listed in `.gitignore`). Never point scratch or evidence files at `/tmp/claude-...` or other paths outside the worktree. `.git` is read-only: every git write (checkout, restore, stash, commit) silently fails (index.lock: Read-only file system). Never use git to undo anything.
+- Any surface that writes state (stamps, caches, logs) gets `export XDG_STATE_HOME=<worktree>/.qa-scratch/state XDG_CACHE_HOME=<worktree>/.qa-scratch/cache` before it runs; checked-in step scripts set it themselves. Keep `TMPDIR` outside the checkout (never point `TMPDIR` at `.qa-scratch/`): with `TMPDIR` inside the checkout, `scripts/prepush.sh` fails its installer checks with false `LEAK: installer/test_blocks.py` errors. A `Read-only file system` error on a path outside the writable area is a brief defect: report it as `cannot-reach:` with the path, do not work around it.
 - Do not retype commands: every live step below is a checked-in script. Run it exactly as named, then report its exit code and output. Inline commands only for trivial one-word checks (`ls`, `wc -l`).
 
 ## Tests
-- Command(s): `<exact command(s)>`
+- Command(s): `<exact command(s); where the project has scripts/prepush.sh, name that script instead of a retyped list, set XDG_STATE_HOME and XDG_CACHE_HOME under <worktree>/.qa-scratch/, and keep TMPDIR outside the checkout>`
 - Expected count: `<N>`
-- Live steps: `<script path>`: expected output `<exact line or count>`; report exit code and output as run (one line per script).
-- Save one complete run with `tee` to `<named file, e.g. qa-run-<sha7>.txt>`; if a run is interrupted or incomplete, run again until ONE complete run is saved; the receipt cites `file:line` of that file.
+- Live steps: `<script path>`: expected output `<exact line or count>`; report exit code and output as run (one line per script). When running the project's script, read its last line: a `not run` step is not a pass, say which.
+- Save one complete run with `tee` to `<worktree>/.qa-scratch/qa-run-<sha7>.txt`; if a run is interrupted or incomplete, run again until ONE complete run is saved; the receipt cites `file:line` of that file.
 
 ## Criteria
 <!-- Exact ids from the manager's `--criteria` file (one per line). Quote owner-approved wording verbatim or point to the source file; never paraphrase. -->

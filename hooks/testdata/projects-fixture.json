@@ -5,5 +5,9 @@
     "stages": ["review", "qa"],
     "deploy": ["develop"],
     "prod_services": ["example-app-prod-api", "example-app-prod-web"]
+  },
+  "HeadRel": {
+    "release_base": "main",
+    "release_head": "release/"
   }
 }

@@ -6,7 +6,7 @@ import sys
 
 _PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "reference", "projects.json")
 _LIST_KEYS = ("required", "stages", "deploy", "prod_services")
-_KEYS = set(_LIST_KEYS) | {"release_base", "qa", "docs_lane"}
+_KEYS = set(_LIST_KEYS) | {"release_base", "release_head", "qa", "docs_lane"}
 SURFACES = ("web", "api", "worker", "mail", "job", "cli")
 _QA_KEYS = {"level", "guidelines", "surfaces", "smoke_script", "envs", "real_env_required", "parts", "doppler"}
 
@@ -103,11 +103,22 @@ def load():
             raise ValueError("%s.stages must not be empty" % (repo,))
         if not all(re.fullmatch(r"[\w.-]*\w", x) for x in norm.get("prod_services", ())):
             raise ValueError("%s.prod_services: names must be letters, digits, _ . - and end in a letter or digit" % (repo,))
-        if "release_base" in norm and not isinstance(norm["release_base"], str):
-            raise ValueError("%s.release_base must be a string" % (repo,))
+        for k in ("release_base", "release_head"):  # a branch name never holds whitespace: such a value could match nothing and silently turn every release off
+            if k in norm and (not isinstance(norm[k], str) or not norm[k] or any(c.isspace() for c in norm[k])):
+                raise ValueError("%s.%s must be a non-empty string without whitespace" % (repo, k))
+        if "release_head" in norm and "release_base" not in norm:
+            raise ValueError("%s.release_head needs release_base (a head-branch prefix that makes a PR into release_base a release PR)" % (repo,))
         if "qa" in norm:
             norm["qa"] = _qa(repo, norm["qa"])
         if "docs_lane" in norm:
             norm["docs_lane"] = _docs_lane(repo, norm["docs_lane"])
         out[repo] = norm
     return out
+
+
+def is_release(pol, base, head):
+    """A release PR needs the owner's typed approval. With only release_base, every PR into that base is one (example-app: develop -> main).
+    With release_head too, only a PR into that base whose head branch starts with it (ai-dlc has no develop: version bumps are release/vX, everyday PRs go to main)."""
+    if "release_base" not in pol or base != pol["release_base"]: return False
+    if "release_head" not in pol: return True
+    return not (isinstance(head, str) and head) or head.startswith(pol["release_head"])  # an unknown head fails closed: it counts as a release

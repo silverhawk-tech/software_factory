@@ -17,7 +17,7 @@ Confirm every item for the current `HEAD` SHA before requesting approval or runn
 | QA kit | For a project with a `qa` block (`skills/qa-setup`): the QA receipt's `journeys` and any `not_clean` warnings read and disclosed in the report; smoke later needs the smoke receipt |
 | CI checks | Every required check green on the exact head SHA |
 | Bookkeeping | In-scope `<tracker>` items and PR body show Done with no open pre-merge gate |
-| Merge authority | Development PR (into the development branch, or `main` where the repo has no release branch): the manager, once every row above is green. Release PR: the owner's `approve release #<n>` for the head the manager asked about (recorded by the `owner-approve` hook) |
+| Merge authority | Development PR (into the development branch, or `main` where the repo has no release branch, unless it is a `release_head` release PR below): the manager, once every row above is green. Release PR (base `release_base`; where the policy also sets `release_head`, only a head branch starting with it, e.g. `release/v1.2.0` into `main` in ai-dlc): the owner's `approve release #<n>` for the head the manager asked about (recorded by the `owner-approve` hook) |
 
 Who decides what: `reference/decision-rights.md`. `guard-merge` enforces review, QA and CI records on the exact head for every PR, and the owner's approval for release PRs.
 
@@ -42,7 +42,7 @@ When opening or approving a release PR (such as `develop` → `main` where `deve
 2. Run `estimate` `actual <pr>` (`skills/estimate/SKILL.md`) to record the real hours next to the estimate.
 3. Run `finishing-a-development-branch` step 6 to clean up local worktrees and branches.
 4. If the merge deploys to `<deploy-url>`, hand off to `smoke` once the new build is live.
-5. If nothing deploys, this ends the Feature: ask the owner one question, "Run a retro on <key> <name>?", and run `retro` only on yes.
+5. If nothing deploys, this ends the Feature. When the config’s `retro` is `auto`, run the retro yourself without asking; otherwise ask "Run a retro?" and run it only on yes.
 
 ## Done when
 

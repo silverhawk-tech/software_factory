@@ -20,7 +20,7 @@ Use this template for writing the PR body:
 
 - **Before:** <screenshot/output/failing test run>
   **After:** <screenshot/output/passing test run>
-- **Review record:** <writer provider+model, reviewer provider+model, rounds, verdict>
+- **Review record:** <writer provider+model, Claude writer reason (starting with r30, gemini-down, security or owner), reviewer provider+model, rounds, verdict>
 - **Gate evidence:** <prepush tree hash, result>
 
 ## Merge Danger
@@ -165,7 +165,7 @@ Screenshots are S-tier - when the environment is set up for it and the change is
 
 Execution-based evidence is A-tier. Test results, console output. Show the exact test that now fails and passes, using pseudocode.
 
-Include **Review record** (writer provider+model, reviewer provider+model, rounds, verdict) and **Gate evidence** (prepush tree hash, result); these feed `merge-gate`.
+Include **Review record** (writer provider+model, Claude writer reason (starting with r30, gemini-down, security or owner), reviewer provider+model, rounds, verdict) and **Gate evidence** (prepush tree hash, result); these feed `merge-gate`.
 
 ### Merge Danger
 

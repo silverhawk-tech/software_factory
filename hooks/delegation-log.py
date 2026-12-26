@@ -8,6 +8,7 @@ A background launch is only seen at its start, so its row first says `background
 See hooks/README.md for the full guide.
 """
 import fcntl, json, os, re, shlex, stat, subprocess, sys, time
+import writer
 
 DB = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "model-guard", "delegations.jsonl")
 CAP = 64 * 1024 * 1024  # shortcut: a final message over 64 MiB is cut mid-JSON and logs verdict null (unknown, never wrong); saved results are ~100 KB today
@@ -41,14 +42,20 @@ def elapsed(tid):
 def cli_at(cmd):  # shortcut: one receipt per Bash call, the first delegation in it; split a chained command into separate calls. (index of the binary, provider, tokens after it, all tokens) of a CLI delegation in a Bash command, else None; the tokens after it stop at the first shell operator
     for c in (cmd.split("<<")[0], cmd):  # a heredoc body is the prompt, never parsed; if cutting at << breaks the quoting, `<<` was inside a quoted prompt
         try:
-            lx = shlex.shlex(c, posix=True, punctuation_chars=True); lx.whitespace_split = True; t = list(lx); break
+            c = writer.strip_comments(c)
+            lx = shlex.shlex(c, posix=True, punctuation_chars=";&|<>()\n"); lx.whitespace = lx.whitespace.replace("\n", ""); lx.whitespace_split = True; lx.commenters = ""; t = list(lx); break
         except ValueError: pass
     else: return None
+    start = 0
     for i, w in enumerate(t):
+        if w and set(w) <= set(";&|()\n"):
+            start = i + 1; continue
+        pos, _ = writer.command_start(t[start:i+1], "")
+        if start + pos != i: continue
         b, r = os.path.basename(w), t[i + 1:]
         seg = []
         for x in r:
-            if x and set(x) <= set(";&|<>()") and x not in (">", ">>"):
+            if x and set(x) <= set(";&|<>()\n") and x not in (">", ">>"):
                 if seg and seg[-1].isdigit(): seg.pop()  # `2>&1`, `2<f`: the fd before an operator is not an argument
                 break
             if x == "--": break  # what follows is the prompt
@@ -69,12 +76,22 @@ def opt(t, *names):  # the value of `--name v`, `--name=v` or `-n v`; or the tar
         for n in names:
             if w == n and i + 1 < len(t): return t[i + 1]
             if w.startswith(n + "=") and n.startswith("--"): return w[len(n) + 1:]
+            if n in ("-C", "-s") and w.startswith(n) and len(w) > len(n): return w[len(n):]
     return None
 
 def receipt(ev, tid, provider, t):
-    cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else ""
-    try: branch = subprocess.run(["git", "-C", cwd or ".", "branch", "--show-current"], capture_output=True, text=True, timeout=5).stdout.strip() or None
-    except Exception: branch = None
+    cwd = ev.get("cwd") if isinstance(ev.get("cwd"), str) else os.getcwd()
+    command = str((ev.get("tool_input") or {}).get("command", "")); parsed = cli_at(command)
+    prefix = parsed[3][:parsed[0]] if parsed else []
+    for i, w in enumerate(prefix[:-1]):
+        if w == "cd": cwd = os.path.join(cwd, os.path.expanduser(prefix[i + 1]))
+    target = opt(t, "--cwd", "-C", "--cd")
+    if target: cwd = os.path.join(cwd, os.path.expanduser(target))
+    repo, branch = writer.identity(cwd)
+    task = opt(t, "--task-type", "--taskType")
+    if not task:
+        sandbox = opt(t, "-s", "--sandbox")
+        if sandbox in ("workspace-write", "danger-full-access") or any(x in t for x in ("--full-auto", "--dangerously-bypass-approvals-and-sandbox", "--dangerously-skip-permissions")) or opt(t, "--mode") == "accept-edits": task = "file-edit"
     cfg = next((t[i + 1].split("=", 1)[1] for i, w in enumerate(t[:-1]) if w in ("-c", "--config") and t[i + 1].startswith("model_reasoning_effort=")), None)
     r = ev.get("tool_response")
     took = elapsed(tid) if tid else None  # always consume the stamp
@@ -83,7 +100,7 @@ def receipt(ev, tid, provider, t):
     elif isinstance(r, dict) and r.get("interrupted"): status = "timed_out"  # a Bash timeout or kill
     else: status = "ran"
     return {
-        "time": time.time(), "kind": "cli", "id": tid, "provider": provider, "branch": branch,
+        "time": time.time(), "kind": "cli", "id": tid, "provider": provider, "branch": branch, "repo": repo, "taskType": task,
         "stage": os.environ.get("AIDLC_STAGE") or None,  # shortcut: stage only when the manager exports it; no stage guessing
         "model": opt(t, "-m", "--model"), "reasoning": opt(t, "--reasoning", "--reasoning-effort", "--effort") or (cfg and cfg.strip("\"'")),
         "status": status, "duration_seconds": None if status == "background" else took,
@@ -272,8 +289,11 @@ def main(pre=False):
     lines = [l for l in final.splitlines() if l.strip()]
     vm = re.fullmatch(r"[\W_]*(PASS|FAIL)(?:-with-notes)?[\W_]*", lines[-1]) if lines else None  # same rule as stage-record: the last non-empty line is the verdict alone
     cwd = ti.get("cwd") if isinstance(ti.get("cwd"), str) else (ev.get("cwd") if isinstance(ev.get("cwd"), str) else "")  # the delegate's folder, else the session's
+    cwd = os.path.expanduser(cwd)
+    repo, branch = writer.identity(cwd)
     rec = {
         "time": time.time(),
+        "repo": repo, "branch": branch, "status": "timed_out" if ev.get("hook_event_name") == "PostToolUseFailure" and re.search(r"time(d)? ?out", str(ev.get("error", "")), re.I) else ("crashed" if ev.get("hook_event_name") == "PostToolUseFailure" else "ran"),
         "provider": tn[len("mcp__ai-delegator__delegate_"):],
         "model": ti.get("model"),
         "reasoning": ti.get("reasoning"),

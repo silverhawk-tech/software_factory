@@ -16,6 +16,92 @@ line9 db postgres://admin:pa55w0rd@db.example.test/app and https://example.test/
 """
 
 class T(unittest.TestCase):
+    def test_review_leaks(self):
+        blob = '{"a":1,"b":"super_secret_99"}'
+        cases = [
+            [json.dumps({"token": "read"}), json.dumps({"credentials": '{"scope":"read","val":"super_secret_99"}'}), json.dumps({"output": '{"scope":"read","val":"super_secret_99"}'})],
+            [json.dumps({"token": "read"}), json.dumps({"credentials": blob}), json.dumps({"output": '{"x":"read","y":' + blob + '}'})],
+            [json.dumps({"token": "read"}), json.dumps({"credentials": blob}), '{"x":"read","y":' + blob + '}'],
+            [json.dumps({"token": "read"}), json.dumps({"password": 'ad\\"super_secret_99'}), json.dumps({"msg": 'read"super_secret_99'})],
+            ['{"token":"abc"}', '{"password":"abcsuper_secret_99"}', 'abc+1 555 010 0199super_secret_99'],
+        ]
+        escaped_key = '{"k":"foo\\/read_secret_99"}'
+        nested_key = '{"k":"foo\\/super_secret_99"}'
+        nested = '{"n":1234,' + json.dumps(nested_key) + ':1}'
+        cases += [
+            ['{"token":"read"}', '{"password":"foo/read_secret_99"}', json.dumps({escaped_key: 1})],
+            ['{"token":"1234"}', '{"password":"foo/super_secret_99"}', json.dumps({"output": nested})],
+            ['{"token":"read"}', '{"password":"12345678.50"}', '{"x":"read","n":12345678.50}'],
+            ['{"token":"read"}', '{"password":"12345678.50"}', json.dumps({"output": '{"x":"read","n":12345678.50}'})],
+            ['{"token":"read"}', '{"password":"12345678"}', '{"x":"read","n":12345678e15}'],
+        ]
+        for lines in cases:
+            with self.subTest(lines=lines):
+                d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
+                Path(d + "/log").write_text("\n".join(lines) + "\n")
+                r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
+                out = Path(d + "/pub/red")
+                self.assertNotEqual(r.returncode, 0)
+                self.assertFalse(out.exists())
+                self.assertNotIn("super_secret_99", r.stdout + r.stderr + (out.read_text() if out.exists() else ""))
+
+    def test_overlapping_secrets(self):
+        self.check_shared_value(['{"token":"read"}', '{"password":"adsecrettail"}', 'readsecrettail'], 'secrettail')
+        self.check_shared_value(['{"token":"abcde"}', '{"password":"defgh"}', 'abcdefgh'], 'fgh')
+
+    def test_multiline_hidden_by_short_secret(self):
+        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
+        Path(d + "/log").write_text(json.dumps({"token": "read"}) + "\n" + json.dumps({"password": "zzfirst_read\nzzsecond_secret"}) + "\nzzfirst_read\nzzsecond_secret\n")
+        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(Path(d + "/pub/red").exists())
+        for part in ("zzfirst", "zzsecond_secret"): self.assertNotIn(part, r.stdout + r.stderr)
+
+    def test_multiline_secret_refused(self):
+        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
+        Path(d + "/log").write_text('{"password":"zzfirst\\nzzsecond"}\nzzfirst\nzzsecond\n')
+        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertFalse(Path(d + "/pub/red").exists()); self.assertFalse(Path(d + "/map").exists())
+        self.assertNotIn("zzfirst", r.stdout + r.stderr); self.assertNotIn("zzsecond", r.stdout + r.stderr)
+        self.assertRegex(r.stderr, r"line\(s\) \d+")
+
+    def check_shared_value(self, lines, value):
+        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
+        Path(d + "/log").write_text("\n".join(lines) + "\n")
+        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        out = Path(d + "/pub/red").read_text()
+        self.assertNotIn(value, out)
+        self.assertEqual(len(out.splitlines()), len(lines))
+        for line in out.splitlines():
+            if line.startswith("{"): json.loads(line)
+
+    def test_token_common_word(self):
+        self.check_shared_value(['{"token":"read"}', '{"text":"please read the file"}'], "read")
+
+    def test_nested_secret_common_word(self):
+        self.check_shared_value(['{"properties":{"password":{"type":"string"}}}', '{"text":"a string value"}'], "string")
+
+    def test_shared_secret_everywhere(self):
+        secret = "zebraSecretCanary"
+        self.check_shared_value([f"before {secret}", json.dumps({"password": secret}), f"after {secret}", json.dumps({secret: json.dumps({"text": secret})})], secret)
+
+    def test_refusal_reports_safe_origin(self):
+        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
+        Path(d + "/log").write_text('{"password":"12345678"}\n{"n":12345678}\n')
+        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("SECRET passw", r.stderr); self.assertIn("line(s) 2", r.stderr)
+        self.assertNotIn("12345678", r.stdout + r.stderr)
+
+    def test_short_secret_does_not_replace_other_text(self):
+        d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub")
+        Path(d + "/log").write_text('{"password":"a"}\nbanana\n')
+        r = subprocess.run([sys.executable, str(R), d + "/log", d + "/pub/red", d + "/map"], capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("banana", Path(d + "/pub/red").read_text())
+
     def test_canaries(self):
         d = tempfile.mkdtemp(dir=_TMP.name); os.mkdir(d + "/pub"); src, out, mp = (f"{d}/log", f"{d}/pub/red", f"{d}/map")
         Path(src).write_text(LOG)

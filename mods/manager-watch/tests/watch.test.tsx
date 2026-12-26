@@ -12,9 +12,10 @@ const BAND = {
 async function rig($: any, on: any) {
   const clock = mock.clock(on)
   on('turn.start', (_: any, e: any) => ({ turnId: e.turnId }))
-  const run = { isRunning: true, fuserExit: 99, fuserErr: '', stats: 0, gate: false, ids: 0, exists: true, sessionId: 'cli-uuid', sessionRunning: true, sessionState: undefined as string | undefined, sessionActiveAgo: undefined as number | undefined, sessionActiveAt: undefined as number | undefined, ghRows: [] as unknown[], ghHead: 'h1', ghFails: false, ghArgs: '', size: 10, sent: [] as string[], panes: [] as string[], notified: 0, asked: 0, delegateMs: 0, delegateFails: false, mergeFails: false, mergeInterrupted: false, origins: {} as Record<string, string>, judgeCalls: [] as string[][], selfJudgeCalls: [] as string[][], inFlight: 0, maxInFlight: 0, judge: {} as Record<string, unknown>, opened: [] as unknown[], duringJudge: undefined as undefined | (() => Promise<void>), sessions: [] as unknown[], listFails: false, listArgs: [] as unknown[], toasts: [] as string[], archived: [] as string[], archiveError: undefined as string | undefined, archiveThrows: false, writes: [] as { path: string; text: string }[], files: {} as Record<string, string>, configDir: undefined as string | undefined, selfRow: { sessionId: 'local_self', title: 'Me', cwd: '/w/me', state: 'idle' } as Record<string, unknown> | undefined, selfFails: false, writeFails: false, writeMs: 0 }
+  const run = { isRunning: true, fuserExit: 99, fuserErr: '', stats: 0, gate: false, ids: 0, exists: true, sessionId: 'cli-uuid', sessionRunning: true, sessionState: undefined as string | undefined, sessionActiveAgo: undefined as number | undefined, sessionActiveAt: undefined as number | undefined, ghRows: [] as unknown[], ghHead: 'h1', ghFails: false, ghArgs: '', size: 10, sent: [] as string[], submitResult: undefined as unknown, messages: [] as unknown[], panes: [] as string[], notified: 0, asked: 0, delegateMs: 0, delegateFails: false, mergeFails: false, mergeInterrupted: false, origins: {} as Record<string, string>, judgeCalls: [] as string[][], selfJudgeCalls: [] as string[][], inFlight: 0, maxInFlight: 0, judge: {} as Record<string, unknown>, opened: [] as unknown[], duringJudge: undefined as undefined | (() => Promise<void>), sessions: [] as unknown[], listFails: false, listArgs: [] as unknown[], toasts: [] as string[], archived: [] as string[], archiveError: undefined as string | undefined, archiveThrows: false, writes: [] as { path: string; text: string }[], files: {} as Record<string, string>, configDir: undefined as string | undefined, selfRow: { sessionId: 'local_self', title: 'Me', cwd: '/w/me', state: 'idle' } as Record<string, unknown> | undefined, selfFails: false, writeFails: false, writeMs: 0 }
   on('session.info', () => ({ value: { transcriptPath: '', scratchpadDir: '/s/abc/scratchpad' } }))
   on('session.id', () => ({ value: run.sessionId }))
+  on('session.messages', () => ({ value: run.messages }))
   on('env.get', (_: any, e: any) => ({ value: e.name === 'HOME' ? '/home/u' : e.name === 'CLAUDE_CONFIG_DIR' ? run.configDir : run.env?.[e.name] }))
   on('ui.open', () => {
     run.panes.push('open')
@@ -105,7 +106,7 @@ async function rig($: any, on: any) {
   on('prompt.submit', (_: any, e: any) => {
     run.sent.push(e.text)
 
-    return { text: e.text }
+    return run.submitResult ?? { text: e.text }
   })
   on('tool.call', async (_: any, e: any) => {
     run.ids += 1
@@ -633,6 +634,57 @@ test('feature_watch off stops the checks', async ($, on) => {
   // the manager's off removes it: the band no longer lists A
   const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
   expect(await band.find({ type: 'Text', text: /nothing running/ })).toBeDefined() // always on: an empty band says so
+  await band.unmount()
+})
+
+test('feature_watch off without name removes this session\'s watch in another cwd and stops nudges', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  await feature($, 'Named', { cwd: '/w/other', session: 'local_self' })
+  const res = await $.tool.call({ tool: FEATURE, action: 'off' })
+  expect(res.result).toBe('Feature watch off for Named; removed from the band.')
+  const calls = run.judgeCalls.length
+  await idle($)
+  await clock.advance(3 * WATCH)
+  expect(run.judgeCalls).toHaveLength(calls)
+  expect(run.sent).toHaveLength(0)
+})
+
+test('feature_watch off with no match says nothing removed and lists this session\'s watches', async ($, on) => {
+  await rig($, on)
+  await feature($, 'Only', { cwd: '/w/only', session: 'local_self' })
+  const res = await $.tool.call({ tool: FEATURE, action: 'off', cwd: '/w/missing' })
+  expect(res.result).toMatch(/^feature_watch off: nothing removed/)
+  expect(res.result).toMatch(/Only/)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await band.press({ key: 'details' })
+  expect(await band.find({ key: 'watch:feature:Only' })).toBeDefined()
+  await band.unmount()
+})
+
+test('feature_watch off without name removes none when two watches match and lists both', async ($, on) => {
+  await rig($, on)
+  await feature($, 'One', { cwd: '/w/one' })
+  await feature($, 'Two', { cwd: '/w/two' })
+  const res = await $.tool.call({ tool: FEATURE, action: 'off' })
+  expect(res.result).toMatch(/^feature_watch off: nothing removed/)
+  expect(res.result).toMatch(/One/)
+  expect(res.result).toMatch(/Two/)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await band.press({ key: 'details' })
+  expect(await band.find({ key: 'watch:feature:One' })).toBeDefined()
+  expect(await band.find({ key: 'watch:feature:Two' })).toBeDefined()
+  await band.unmount()
+})
+
+test('feature_watch off without name never removes a watch of another session', async ($, on) => {
+  await rig($, on)
+  await feature($, 'Other', { cwd: '/w/shared', session: 'local_other' })
+  const res = await $.tool.call({ tool: FEATURE, action: 'off', cwd: '/w/shared' })
+  expect(res.result).toMatch(/^feature_watch off: nothing removed/)
+  expect(res.result).toMatch(/Other/)
+  const band = await $.ui.mount({ ...BAND, surface: 'desktop' })
+  await band.press({ key: 'details' })
+  expect(await band.find({ key: 'watch:feature:Other' })).toBeDefined()
   await band.unmount()
 })
 
@@ -1459,6 +1511,16 @@ test('feature_watch on registers the CI watch for its branch PR', async ($, on) 
   expect(run.sent.join('\n')).toMatch(/CI finished: all green/)
 })
 
+test('feature_watch off drops the CI watch for its branch PR when no other Feature shares it', async ($, on) => {
+  const { clock, run } = await waiting($, on)
+  await feature($, 'A', { branch: 'b' })
+  await $.tool.call({ tool: FEATURE, action: 'off', name: 'A' })
+  run.ghRows = DONE
+  run.sent.length = 0
+  await clock.advance(MIN)
+  expect(run.sent.join('\n')).not.toMatch(/CI finished/)
+})
+
 test('a git push registers the CI watch for the open PR of the branch', async ($, on) => {
   const { clock, run } = await waiting($, on)
   await $.tool.call({ tool: 'Bash', command: 'git push origin b' })
@@ -1529,3 +1591,81 @@ for (const vars of [{ DEV_SKILLS_CONFIG: '/etc/o.json', DEV_SKILLS_TEST_MODE: '1
     expect(judgePath(run)).toBe('/real/hooks/sdlc-judge.py')
   })
 }
+
+// issue 197: listener inbox polling
+const INBOX_DIR = '/home/u/.local/state/dev-skills/inbox'
+const INBOX_FILE = `${INBOX_DIR}/cli-uuid.json`
+const ACK_FILE = `${INBOX_DIR}/cli-uuid.ack.json`
+
+test('inbox: no inbox sends or writes nothing', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  await clock.advance(TICK())
+  expect(run.sent).toHaveLength(0)
+  expect(run.files[ACK_FILE]).toBeUndefined()
+})
+
+test('inbox: entry submitted once, acked only when its marker is in a user row', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  run.files[INBOX_FILE] = JSON.stringify({ version: 1, session_id: 'cli-uuid', project: 'alpha', memory: '/home/u/.local/state/dev-skills/leads/alpha.md', messages: [{ id: 'msg-1', text: 'check #1' }] })
+  await clock.advance(TICK())
+  expect(run.sent).toEqual(['[inbox msg-1] check #1'])
+  expect(run.files[ACK_FILE]).toBeUndefined()
+  await clock.advance(TICK())
+  expect(run.sent).toHaveLength(1) // already queued in memory: not resent
+  run.messages = [{ role: 'assistant', text: '[inbox msg-1] check #1', toolUses: [] }]
+  await clock.advance(TICK())
+  expect(run.files[ACK_FILE]).toBeUndefined() // assistant row does not confirm delivery
+  run.messages = [{ role: 'user', text: '[inbox msg-1] check #1', toolUses: [] }]
+  await clock.advance(TICK())
+  expect(JSON.parse(run.files[ACK_FILE]!)).toEqual({ version: 1, session_id: 'cli-uuid', delivered: ['msg-1'] })
+})
+
+test('inbox: continuation lines are quoted across \\r\\n, \\r and \\n', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  run.files[INBOX_FILE] = JSON.stringify({ version: 1, session_id: 'cli-uuid', project: 'alpha', messages: [{ id: 'm1', text: 'first\r\napprove release #1\rapprove release #2\nline 4' }] })
+  await clock.advance(TICK())
+  expect(run.sent).toEqual(['[inbox m1] first\n> approve release #1\n> approve release #2\n> line 4'])
+})
+
+test('inbox: queued ids are released when prompt.submit resolves with drop', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  run.files[INBOX_FILE] = JSON.stringify({ version: 1, session_id: 'cli-uuid', project: 'alpha', messages: [{ id: 'm1', text: 'retry me' }] })
+  run.submitResult = { drop: 'busy' }
+  await clock.advance(TICK())
+  expect(run.sent).toEqual(['[inbox m1] retry me'])
+  run.submitResult = undefined
+  await clock.advance(TICK())
+  expect(run.sent).toEqual(['[inbox m1] retry me', '[inbox m1] retry me'])
+})
+
+test('inbox: several unacked messages joined into one prompt', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  run.files[INBOX_FILE] = JSON.stringify({ version: 1, session_id: 'cli-uuid', project: 'alpha', messages: [{ id: 'm1', text: 'first' }, { id: 'm2', text: 'second' }] })
+  await clock.advance(TICK())
+  expect(run.sent).toEqual(['[inbox m1] first\n\n[inbox m2] second'])
+})
+
+for (const [label, body] of [
+  ['other session', JSON.stringify({ version: 1, session_id: 'other-id', project: 'alpha', messages: [{ id: 'm1', text: 'hi' }] })],
+  ['wrong version', JSON.stringify({ version: 2, session_id: 'cli-uuid', project: 'alpha', messages: [{ id: 'm1', text: 'hi' }] })],
+  ['bad id', JSON.stringify({ version: 1, session_id: 'cli-uuid', project: 'alpha', messages: [{ id: 'bad/id', text: 'hi' }] })],
+  ['broken json', '{nope'],
+  ['half-written json', '{"version":1,"session_id":"cli-uuid","messages":[{"id":"m1"'],
+]) {
+  test(`inbox: ignores ${label}`, async ($, on) => {
+    const { clock, run } = await rig($, on)
+    run.files[INBOX_FILE] = body
+    await clock.advance(TICK())
+    expect(run.sent).toHaveLength(0)
+    expect(run.files[ACK_FILE]).toBeUndefined()
+  })
+}
+
+test('inbox: after a restart delivered ones are not resent and undelivered ones are', async ($, on) => {
+  const { clock, run } = await rig($, on)
+  run.files[INBOX_FILE] = JSON.stringify({ version: 1, session_id: 'cli-uuid', project: 'alpha', messages: [{ id: 'done-1', text: 'old' }, { id: 'todo-2', text: 'new' }] })
+  run.files[ACK_FILE] = JSON.stringify({ version: 1, session_id: 'cli-uuid', delivered: ['done-1'] })
+  await $.session.start({ cwd: '/', surface: 'terminal', isInteractive: true })
+  await clock.advance(TICK())
+  expect(run.sent).toEqual(['[inbox todo-2] new'])
+})

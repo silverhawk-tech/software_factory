@@ -2,11 +2,11 @@
 
 Standing orders for Codex in this repo (based on `hooks/standing-orders.md` and `reference/decision-rights.md`).
 
-Tracker: github example-org/ai-dlc
+Tracker: none (set your own with the tracker skill)
 
 ## Roles
 - Manager: Claude or Codex (Gemini never manages or merges).
-- Implementer: Gemini by default; Claude or Codex when the manager decides.
+- Implementer: Gemini is the default writer. Codex may write without approval or a reason. Claude may write only for R30, Gemini down, security-sensitive files, or owner approval; review must come from a different provider than every writer. With no Gemini configured, the configured implementer is the default writer and needs no reason.
 - Reviewer: always a different provider than every writer.
 - Owner: the human; alone approves release PRs (develop to main), releases, new spend, ask-first model tiers, and PROD writes.
 - PROD: no PROD write (Neon, Doppler prd, Promote PROD) without the owner's explicit go on EXACT counts/SHA in chat; dry run first; record with `hooks/prod-go.sh`. The owner runs PROD logins; never type passwords into non-localhost UIs.
@@ -27,7 +27,7 @@ Read `skills/<name>/SKILL.md` before each stage:
 8. QA (`qa`)
 9. Merge via `merge-gate`
 10. Smoke (`smoke`)
-11. Retro (`retro`, only after asking "Run a retro?" and getting yes)
+11. Retro: When the config’s `retro` is `auto`, run the retro yourself without asking; otherwise ask "Run a retro?" and run it only on yes.
 
 ## Rules (R1-R10)
 - R1: Drive work end to end; one Feature = one branch = one PR; a question is not a go-ahead.

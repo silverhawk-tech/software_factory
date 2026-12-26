@@ -50,7 +50,7 @@ End the report with one ` ```smoke-receipt ` JSON block, then the verdict `PASS`
 
 Record it against the merged PR's head, PASS or FAIL (the report is the evidence): `python3 hooks/stage-record.py record smoke <pr> --sha <40-hex head> --by <provider> --evidence <report file>`. Until it is recorded, `sdlc-judge` (R23) will not let the Feature end after a merge into a base that deploys. A waiver is `... waive smoke <pr> --sha <sha>`, only after the owner says so in chat.
 
-This ends the Feature: close the report with one question, "Run a retro on <key> <name>?", and run `retro` only on yes.
+This ends the Feature. When the config’s `retro` is `auto`, run the retro yourself without asking; otherwise ask "Run a retro?" and run it only on yes.
 
 ## Done when
 

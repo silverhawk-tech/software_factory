@@ -2,6 +2,7 @@
 """Tests for installer/blocks.py, the instruction templates and the standing-orders path fix."""
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import tempfile
@@ -128,7 +129,7 @@ class TemplatesTest(unittest.TestCase):
             hooks.mkdir(parents=True)
             for f in ("post-compact.sh", "standing-orders.md"):
                 (hooks / f).write_bytes((REPO / "hooks" / f).read_bytes())
-            out = subprocess.run(["bash", str(hooks / "post-compact.sh")], capture_output=True, text=True, check=True).stdout
+            out = subprocess.run(["bash", str(hooks / "post-compact.sh")], input="", capture_output=True, text=True, check=True).stdout
             self.assertNotIn("{{DS}}", out)
             self.assertIn(f"{Path(d) / 'in&st'}/skills/delegation/models.md", out)
             self.assertNotIn("~/Fullstack", out)

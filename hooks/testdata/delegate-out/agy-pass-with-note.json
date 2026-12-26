@@ -1,0 +1,1 @@
+{"conversation_id":"00000000-0000-0000-0000-000000000003","status":"SUCCESS","response":"No findings\n\n## Standards\n\nLooks clean.\n\nPASS\nNote: skipped one optional check.\n","duration_seconds":11.0,"num_turns":1,"usage":{"input_tokens":900,"output_tokens":150,"thinking_tokens":80,"cache_read_tokens":400,"total_tokens":1050}}

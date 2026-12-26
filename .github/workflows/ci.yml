@@ -1,6 +1,8 @@
 name: CI
 on:
   pull_request:
+  push:
+    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -21,4 +23,5 @@ jobs:
           python3 -m unittest discover -s skills/retro
           python3 skills/qa-setup/test_qa_setup.py
       - name: Shellcheck
-        run: shellcheck install.sh bootstrap.sh installer/test_e2e.sh installer/build-release.sh
+        # ubuntu-24.04 ships 0.9.0, whose SC2015 and SC2317 notes are false alarms on these scripts
+        run: shellcheck -e SC2015,SC2317 install.sh bootstrap.sh installer/test_e2e.sh installer/build-release.sh

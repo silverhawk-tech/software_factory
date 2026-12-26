@@ -49,6 +49,11 @@
             "type": "command",
             "command": "python3 {{DS}}/hooks/guard-live-branch.py",
             "statusMessage": "GOAL guard-live-branch: keep the live dev-skills checkout on its base branch; new branches go in a worktree."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/writer.py",
+            "statusMessage": "GOAL writer: verify a writing run or an approved reason before job commits."
           }
         ]
       },
@@ -188,6 +193,61 @@
           {
             "type": "command",
             "command": "python3 {{DS}}/hooks/guard-merge.py"
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-secrets.py"
+          }
+        ]
+      },
+      {
+        "matcher": "Bash|apply_patch|Edit|Write",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-config.py"
+          }
+        ]
+      }
+    ]
+  },
+  "claude-minimal": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-merge.py --minimal",
+            "statusMessage": "GOAL guard-merge: no PR merge or PROD release until the checks passed on the exact commit."
+          },
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-secrets.py",
+            "statusMessage": "GOAL guard-secrets: keep passwords, keys and tokens off the screen and out of logs."
+          }
+        ]
+      },
+      {
+        "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-config.py",
+            "statusMessage": "GOAL guard-config: agents may not edit the dev-skills config file (trusted owners, live checkout)."
+          }
+        ]
+      }
+    ]
+  },
+  "codex-minimal": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "python3 {{DS}}/hooks/guard-merge.py --minimal"
           },
           {
             "type": "command",

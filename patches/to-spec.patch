@@ -10,7 +10,7 @@ diff -ruN upstream/mattpocock/to-spec/agents/openai.yaml dev-skills/skills/to-sp
 diff -ruN upstream/mattpocock/to-spec/SKILL.md dev-skills/skills/to-spec/SKILL.md
 --- upstream/mattpocock/to-spec/SKILL.md
 +++ dev-skills/skills/to-spec/SKILL.md
-@@ -1,12 +1,11 @@
+@@ -1,12 +1,21 @@
  ---
  name: to-spec
  description: "Turn the current conversation into a spec and publish it to the project issue tracker: no interview, just synthesis of what you've already discussed."
@@ -21,32 +21,58 @@ diff -ruN upstream/mattpocock/to-spec/SKILL.md dev-skills/skills/to-spec/SKILL.m
  
 -The issue tracker and triage label vocabulary should have been provided to you. If not, tell the user to run `/setup-matt-pocock-skills`.
 +The issue tracker should have been provided to you. If not, use the `tracker` skill.
++
++## Light lane (tiny changes)
++
++Use it only when ALL hold: the purpose fits in one sentence (a typo, a one-line config, a wording fix); at most 3 files and at most 20 changed lines; no new behavior or interface; no hook, guard, gate, stage record, model pin, auth, tenant, secret, migration or deploy file or rule is touched; no open decision. Any doubt: use the full process.
++
++Shortened planning only: no separate spec document, the purpose and acceptance criteria go in the PR body (`Light lane: <purpose>`); no `to-tickets`; no up-front estimate (`merge-gate` still records the real hours). Never skipped: local gate, cross-provider review, QA, CI, and the merge gate on one head. If review or QA finds the change is not tiny, drop to the full process.
++
++## Docs lane (a verification lane, not a planning one)
++
++The gate, not you, decides it after the diff exists: `hooks/lane.py` reads the PR's file list at merge. It applies only when EVERY changed path (both sides of a rename, every deletion) is an allowed doc (README files, `docs/**` limited to .md .mdx .rst .txt and image/PDF files, CHANGELOG, SOURCES.md; a project may add globs under `docs_lane` in `reference/projects.json`) and no file outside the docs mentions it by full path. Never docs: SKILL.md, CLAUDE.md, AGENTS.md, GEMINI.md, `installer/templates/**`, `station/**`, `hooks/**`, `skills/**`, `patches/**`, `.github/**`, and anything a skill, hook, template, test, script or workflow reads. So `to-spec` cannot check it first, and it never changes how you plan. Once it applies: full CI, one cross-provider review, no QA run, no estimate needed, real hours still recorded after merge. A path built in pieces in code is not seen by the reference scan. Any doubt: the normal path.
  
  ## Process
  
-@@ -14,9 +13,11 @@
+@@ -14,9 +23,11 @@
  
  2. Sketch out the seams at which you're going to test the feature. Existing seams should be preferred to new ones. Use the highest seam possible. If new seams are needed, propose them at the highest point you can. The fewer seams across the codebase, the better - the ideal number is one.
  
 -Check with the user that these seams match their expectations.
 +3. Write the spec using the template below.
++
++4. Before publishing, put every open decision (service deviations included) plus the test-seam check to the owner in ONE batched question (`grilling` format). Include every piece of owner-supplied wording that is still missing (user-visible copy, explanations, labels): copy that arrives after the push costs an extra gate and CI run. While a decision is open, keep it in the spec as a line starting `OPEN DECISION: <question>`; once the owner answers, rewrite it as `DECIDED (owner, <date>): <answer>`. `sdlc-judge` (R28) will not let a turn end on a branch with an open one unless the turn ends on the owner question.
  
 -3. Write the spec using the template below, then publish it to the project issue tracker. Apply the `ready-for-agent` triage label - no need for additional triage.
-+4. Before publishing, put every open decision (service deviations included) plus the test-seam check to the owner in ONE batched question (`grilling` format). Include every piece of owner-supplied wording that is still missing (user-visible copy, explanations, labels): copy that arrives after the push costs an extra gate and CI run. While a decision is open, keep it in the spec as a line starting `OPEN DECISION: <question>`; once the owner answers, rewrite it as `DECIDED (owner, <date>): <answer>`. `sdlc-judge` (R28) will not let a turn end on a branch with an open one unless the turn ends on the owner question.
-+
 +5. Publish the spec using the `tracker` skill (or to `docs/specs/<key>.md` when there is no tracker), then call `to-tickets`.
  
  <spec-template>
  
-@@ -44,6 +45,7 @@
+@@ -30,7 +41,7 @@
+ 
+ ## User Stories
+ 
+-A LONG, numbered list of user stories. Each user story should be in the format of:
++A numbered list of user stories covering the whole accepted scope, no longer than that needs. Each user story should be in the format of:
+ 
+ 1. As an <actor>, I want a <feature>, so that <benefit>
+ 
+@@ -38,12 +49,13 @@
+ 1. As a mobile bank customer, I want to see balance on my accounts, so that I can make better informed decisions about my spending
+ </user-story-example>
+ 
+-This list of user stories should be extremely extensive and cover all aspects of the feature.
++Cover the accepted scope, its boundaries and its acceptance criteria completely; length follows the change.
+ 
+ ## Implementation Decisions
  
  A list of implementation decisions that were made. This can include:
  
-+- Services chosen (database, auth, hosting, registry, email and so on): each with the rule number from the resources file (`python3 ~/.local/share/dev-skills/current/hooks/dsconfig.py get resources_file`; default `~/.config/dev-skills/dev-resources.md`) that picked it, or the deviation and why. If the local file is missing, use the backup copy as `grilling` describes. The step-1 checklist answers go in here too
++- Services chosen (database, auth, hosting, registry, email and so on): each with the rule number from the resources file (`python3 <DS>/hooks/dsconfig.py get resources_file`, where `<DS>` is the `live_checkout` setting (default `~/dev-skills`) or the installed copy; default file `~/.config/dev-skills/dev-resources.md`) that picked it, or the deviation and why. If the local file is missing, use the backup copy as `grilling` describes. The step-1 checklist answers go in here too
  - The modules that will be built/modified
  - The interfaces of those modules that will be modified
  - Technical clarifications from the developer
-@@ -66,7 +68,7 @@
+@@ -66,7 +78,7 @@
  
  ## Out of Scope
  

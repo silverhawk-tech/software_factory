@@ -14,7 +14,7 @@ New model with no version number or an unknown name (owner, 2026-12-21, issue 16
 | Role | Provider | Responsibility |
 |---|---|---|
 | Manager | Claude or Codex | Plans, delegates, verifies, decides, merges development PRs |
-| Implementer | Gemini (default), Claude, or Codex | Writes code, tests, and edits from a settled brief |
+| Implementer | Gemini by default; Codex may write without a reason | Gemini is the default writer. Codex may write without approval or a reason. Claude may write only for R30, Gemini down, security-sensitive files, or owner approval; review must come from a different provider than every writer. With no Gemini configured, the configured implementer is the default writer and needs no reason. |
 | Reviewer | Always another provider than every writer | Read-only review of the local diff (provider follows the model's company, not the CLI) |
 
 ## Allowed tiers by provider

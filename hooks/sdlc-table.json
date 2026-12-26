@@ -30,7 +30,7 @@
    "wave": 2,
    "when": "A context compaction happened since the last verified state, and the manager is about to act on or assert prior decisions, job state or a session label",
    "who": "M",
-   "next": "the context was compacted and you have not re-checked live state since. Before acting on the summary, re-anchor from live state (`git status`, `gh pr view --json state,headRefOid`, running jobs, the session list or docs/STATE.md) and say what you observed versus what the summary claims.",
+   "next": "the context was compacted and you have not re-checked live state since. Before acting on the summary, re-anchor from live state (`git status`, `gh pr view --json state,headRefOid`, running jobs, or the session list) and say what you observed versus what the summary claims.",
    "escalation": "If a decision cannot be recovered from durable records: N3 asks only that decision",
    "match": [
     "compacted_unanchored",
@@ -580,7 +580,7 @@
    "profile": "feature",
    "enforce": "skill",
    "wave": 1,
-   "when": "The change is small (about 10 lines, no new surface) and the manager is deciding between a delegate brief and doing it",
+   "when": "The change is small (at most 20 added plus deleted lines, which is about 10 edited lines, and no new surface) and the manager is deciding between a delegate brief and doing it",
    "who": "M",
    "next": "Do it directly, keep the review and the checks; the brief costs more than the change. One Feature session; extra sessions only for context-heavy steps",
    "escalation": "None",

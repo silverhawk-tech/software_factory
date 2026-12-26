@@ -126,7 +126,7 @@ for groups in data.get("hooks", {}).values():
             if prefix_slash in cmd:
                 managed_cmds.append(cmd)
 
-assert len(managed_cmds) == 20, f"expected 20 managed hooks, got {len(managed_cmds)}"
+assert len(managed_cmds) == 21, f"expected 21 managed hooks, got {len(managed_cmds)}"
 for cmd in managed_cmds:
     tokens = shlex.split(cmd)
     paths = [t for t in tokens if t.startswith(prefix_slash)]
@@ -217,7 +217,7 @@ for groups in data.get("hooks", {}).values():
             if prefix_slash in cmd:
                 managed_cmds.append(cmd)
 
-assert len(managed_cmds) == 20, f"expected 20 managed commands, got {len(managed_cmds)}"
+assert len(managed_cmds) == 21, f"expected 21 managed commands, got {len(managed_cmds)}"
 guard_cmds = [c for c in all_cmds if "guard-secrets" in c]
 assert len(guard_cmds) == 1, f"expected 1 guard-secrets command, got {len(guard_cmds)}"
 
@@ -1278,6 +1278,22 @@ if env DS_AGENT_SESSION=1 DS_SCAN_SOURCE="file://$DS_REPO@0000000000000000000000
   fail "S-h DS_SCAN_SOURCE let an install past the scan gate"
 fi
 pass "S-h DS_SCAN_SOURCE does not select the scan record (the gate still stops)"
+
+# S-i: when a guard is already installed at $DS_HOME/current, it judges check and is printed in scan/ack (stderr visible)
+SI_ROOT="$TEST_ROOT/si"
+mkdir -p "$SI_ROOT/state/model-guard" "$SI_ROOT/claude" "$SI_ROOT/codex" "$SI_ROOT/ds-home/v0.0.1/hooks"
+ln -sfn v0.0.1 "$SI_ROOT/ds-home/current"
+cat > "$SI_ROOT/ds-home/v0.0.1/hooks/guard-skill-install.py" <<'PY'
+import sys
+sys.stderr.write("installed-guard-spoke\n")
+sys.exit(2)
+PY
+if si_out="$(env DS_AGENT_SESSION=1 XDG_STATE_HOME="$SI_ROOT/state" DS_REPO="$DS_REPO" DS_HOME="$SI_ROOT/ds-home" CLAUDE_CONFIG_DIR="$SI_ROOT/claude" CODEX_HOME="$SI_ROOT/codex" bash "$DS_REPO/install.sh" --yes --agents claude 2>&1)"; then
+  fail "S-i installed guard returned 2 but install proceeded"
+fi
+printf '%s\n' "$si_out" | grep -qF "installed-guard-spoke" || { printf '%s\n' "$si_out" >&2; fail "S-i installed guard stderr was hidden or not run"; }
+printf '%s\n' "$si_out" | grep -qF "run: python3 $(printf '%q' "$SI_ROOT/ds-home/current/hooks/guard-skill-install.py") scan" || { printf '%s\n' "$si_out" >&2; fail "S-i scan command did not name installed guard"; }
+pass "S-i installed guard judges check, keeps stderr visible, and is printed in scan/ack"
 
 # U. --upgrade, --status, --prune on a scratch install (versions 9.0.1 -> 9.0.2)
 U_ROOT="$TEST_ROOT/upg"

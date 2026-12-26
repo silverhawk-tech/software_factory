@@ -10,7 +10,7 @@ diff -ruN upstream/mattpocock/grilling/SKILL.md dev-skills/skills/grilling/SKILL
 +
 +In **Round 1**, always ask: which tracker the project uses (Jira / GitHub / none, using `tracker` setup), the ticket key with its name and goal, and whether there is a PRD or not.
 +
-+For a new project, or any decision about which services to use (database, auth, hosting, registry, email, queue, storage), read the resources file (`python3 ~/.local/share/dev-skills/current/hooks/dsconfig.py get resources_file`; default `~/.config/dev-skills/dev-resources.md`) first. Put its step-1 requirements checklist to the owner in Round 1 (skip questions the project already answers), and recommend service picks by its numbered rules. If the local file is missing, fetch the backup copy with `gh api repos/example-org/ai-dlc/contents/reference/dev-resources.md -H 'Accept: application/vnd.github.raw'`, and tell the owner it is a snapshot (give its date) and not the live file. If both fail, say so; never choose a vendor from memory.
++For a new project, or any decision about which services to use (database, auth, hosting, registry, email, queue, storage), read the resources file (`python3 <DS>/hooks/dsconfig.py get resources_file`, where `<DS>` is the `live_checkout` setting (default `~/dev-skills`) or the installed copy; default file `~/.config/dev-skills/dev-resources.md`) first. Put its step-1 requirements checklist to the owner in Round 1 (skip questions the project already answers), and recommend service picks by its numbered rules. If the local file is missing, read the template `<DS>/reference/dev-resources.md`, and tell the owner it is a template and not their own list. If both fail, say so; never choose a vendor from memory.
  
  Format a round like so:
  

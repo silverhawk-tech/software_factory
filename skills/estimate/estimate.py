@@ -316,6 +316,47 @@ def cmd_estimate(a):
     print(*stage_report(rows, t, f, k), sep="\n")
     if a.record: update_aidlc("estimate", est)
 
+NOT_RECORDED = "not recorded"  # never 0: a missing transcript or log is unknown, not free
+def manager_tokens(repo, branch, merged=None, pattern=None):
+    """Claude session tokens of one Feature branch, from usage counts only (no message text is read into the result): {fresh, cache_read, messages}, or None when no transcript names the branch. fresh = input + cache writes + output. One count per message id (a streamed message repeats its line)."""
+    seen = {}
+    for f in glob.glob(pattern or os.path.expanduser("~/.claude/projects/*/*.jsonl")):
+        try:
+            with open(f, errors="replace") as fh:
+                for l in fh:
+                    if '"usage"' not in l or '"gitBranch"' not in l: continue
+                    try: j = json.loads(l)
+                    except ValueError: continue
+                    m = j.get("message") if isinstance(j, dict) else None
+                    u = m.get("usage") if isinstance(m, dict) else None
+                    c, t = j.get("cwd"), ts(j.get("timestamp"))
+                    if not (isinstance(u, dict) and j.get("gitBranch") == branch and isinstance(c, str) and isinstance(m.get("id"), str)): continue
+                    if not any(re.fullmatch(re.escape(repo) + r"(-\d+)?", x) for x in c.split("/")): continue  # a delegate worktree is named <repo>-<n>, nothing else
+                    if merged and t and t > merged: continue
+                    if not m["id"]: continue
+                    ok = lambda k: isinstance(u.get(k), int) and not isinstance(u.get(k), bool) and u[k] >= 0
+                    keys = [k for k in ("input_tokens", "cache_creation_input_tokens", "output_tokens", "cache_read_input_tokens") if ok(k)]
+                    if not keys: continue  # a usage with no valid count says nothing: unknown, not 0
+                    cur = seen.setdefault(m["id"], dict.fromkeys(("input_tokens", "cache_creation_input_tokens", "output_tokens", "cache_read_input_tokens"), 0))
+                    for k in keys: cur[k] = max(cur[k], u[k])  # a streamed message repeats its line: keep the largest of each counter
+        except OSError: pass
+    if not seen: return None
+    return {"fresh": sum(v["input_tokens"] + v["cache_creation_input_tokens"] + v["output_tokens"] for v in seen.values()), "cache_read": sum(v["cache_read_input_tokens"] for v in seen.values()), "messages": len(seen)}
+
+def delegate_tokens(branch, merged=None, log=None):
+    """Delegate tokens of one branch from the delegation log: {tokens, runs, runs_without_tokens}, or None when the log holds no run for it."""
+    rows = []
+    try:
+        with open(log or DLOG, errors="replace") as fh:
+            for l in fh:
+                try: r = json.loads(l)
+                except ValueError: continue
+                if isinstance(r, dict) and r.get("branch") == branch and not (merged and isinstance(r.get("time"), (int, float)) and r["time"] > merged): rows.append(r)
+    except OSError: return None
+    if not rows: return None
+    tok = [r["tokens"] for r in rows if isinstance(r.get("tokens"), int) and not isinstance(r["tokens"], bool) and r["tokens"] >= 0]
+    return {"tokens": sum(tok) if tok else None, "runs": len(rows), "runs_without_tokens": len(rows) - len(tok)}  # no run with a count: unknown (None), not 0
+
 def cmd_actual(a):
     """record the merged PR's real wall and active hours next to the estimate, in the current branch's .aidlc record"""
     owner_repo = a.repo or gh("repo", "view", "--json", "nameWithOwner")["nameWithOwner"]
@@ -324,8 +365,10 @@ def cmd_actual(a):
     r = feature_row(repo, p, transcript_events({repo}), delegate_spans())
     if not r: raise SystemExit("estimate: PR is not a merged Feature")
     if aidlc_path()[1] != p["headRefName"]: raise SystemExit(f"estimate: run this on the PR's branch ({p['headRefName']}), not {aidlc_path()[1]}")
-    update_aidlc("actual", {"pr": r["pr"], "wall_h": round(r["wall_h"], 2), "active_h": round(r["active_h"], 2)})
-    print(f"actual: wall {r['wall_h']:.1f} h, active {r['active_h']:.1f} h")
+    mt, dt = manager_tokens(repo, p["headRefName"], ts(p.get("mergedAt"))), delegate_tokens(p["headRefName"], ts(p.get("mergedAt")))
+    tokens = {"manager": mt or NOT_RECORDED, "delegates": dt or NOT_RECORDED}  # a delegates dict whose tokens is null = runs seen, no count  # tokens only, no dollar figure: the plans are subscriptions
+    update_aidlc("actual", {"pr": r["pr"], "wall_h": round(r["wall_h"], 2), "active_h": round(r["active_h"], 2), "tokens": tokens})
+    print(f"actual: wall {r['wall_h']:.1f} h, active {r['active_h']:.1f} h; tokens: manager {(str(mt['fresh']) + ' fresh + ' + str(mt['cache_read']) + ' cache-read') if mt else NOT_RECORDED}, delegates {dt['tokens'] if dt and dt['tokens'] is not None else NOT_RECORDED}" + (f" ({dt['runs_without_tokens']} of {dt['runs']} runs had no token count)" if dt and dt["runs_without_tokens"] else ""))
 
 if __name__ == "__main__":
     import argparse

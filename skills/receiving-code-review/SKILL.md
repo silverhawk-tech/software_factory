@@ -37,6 +37,10 @@ WHEN receiving code review feedback:
 - Push back with technical reasoning if wrong
 - Just start working (actions > words)
 
+## Record what became of each finding
+
+After you decide on a logged finding, once: `python3 hooks/stage-record.py review-outcome <pr> --id <r1.2> --outcome fixed|declined|follow-up|false [--class <slug>]` (`false` = the reviewer was wrong; `class` is a short slug such as `guard-bypass`, never prose). The ids (`r<round>.<n>`) are printed when the round is logged; no finding text is stored. This is what lets retro count how often a reviewer is right.
+
 ## Handling Unclear Feedback
 
 ```

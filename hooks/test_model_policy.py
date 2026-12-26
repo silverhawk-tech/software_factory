@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Self-check for the model policy (skills/delegation/model_policy.py + check-models.sh, issue 136). Run: python3 hooks/test_model_policy.py"""
 import testtmp  # first: a private temp root for this run, removed on exit (hooks/testtmp.py)
-import copy, json, os, stat, subprocess, sys, tempfile
+import copy, json, os, re, stat, subprocess, sys, tempfile
 root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "skills", "delegation")
 sys.path.insert(0, root)
 import model_policy as mp
@@ -122,13 +122,13 @@ skill = os.path.join(tmp, "skill"); os.makedirs(skill)
 for n in ("check-models.sh", "model_policy.py", "pins.json", "models.md"):
     open(os.path.join(skill, n), "w").write(open(os.path.join(root, n)).read())
 PAGE = """# Models overview
-| Feature | Claude Fable 5.2 | Claude Opus 5.6 |
-| Model page | [Claude Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview) | x |
+| Feature | Claude Fable 5.3 | Claude Opus 5.7 |
+| Model page | [Claude Fable 5.3](https://platform.claude.com/docs/en/models/fable-5-3/overview) | x |
 ## All models
 | Model | Context |
-| [Claude Fable 5.2](https://platform.claude.com/docs/en/models/fable-5-2/overview) | 1M |
-| [Claude Opus 5.6](https://platform.claude.com/docs/en/models/opus-5-6/overview) | 1M |
-| [Claude Sonnet 5.6](https://platform.claude.com/docs/en/models/sonnet-5-6/overview) | 1M |
+| [Claude Fable 5.3](https://platform.claude.com/docs/en/models/fable-5-3/overview) | 1M |
+| [Claude Opus 5.7](https://platform.claude.com/docs/en/models/opus-5-7/overview) | 1M |
+| [Claude Sonnet 5.7](https://platform.claude.com/docs/en/models/sonnet-5-7/overview) | 1M |
 | [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) | 1M |
 | [Claude Fable 5.1](https://platform.claude.com/docs/en/models/fable-5-1/overview) | 1M |
 | [Claude Fable 5](https://platform.claude.com/docs/en/models/fable-5/overview) | 1M |
@@ -140,24 +140,24 @@ PAGE = """# Models overview
 | [Claude Haiku 4.5](https://platform.claude.com/docs/en/models/haiku-4-5/overview) | 200K |
 """
 check("claude_ids: model-page links of the All models table only, retired row and comparison row skipped",
-      mp.claude_ids(PAGE) == sorted("claude-" + x for x in ("fable-5-2", "opus-5-6", "sonnet-5-6", "haiku-5-5", "fable-5-1", "fable-5", "opus-5-5", "opus-4-8", "sonnet-5-5", "sonnet-4-6", "haiku-4-5")))
+      mp.claude_ids(PAGE) == sorted("claude-" + x for x in ("fable-5-3", "opus-5-7", "sonnet-5-7", "haiku-5-5", "fable-5-1", "fable-5", "opus-5-5", "opus-4-8", "sonnet-5-5", "sonnet-4-6", "haiku-4-5")))
 check("claude_ids: a page with no table gives nothing", mp.claude_ids("# 404 not found") == [])
 check("claude_ids: a model row outside the All models section or on a look-alike host is not read", mp.claude_ids("## Other\n| [Claude X 9](https://platform.claude.com/docs/en/models/x-9/overview) | 1 |\n## All models\n| [Claude Y 1](https://evilclaude.com/docs/en/models/y-1/overview) | 1 |\n| [Claude Z 2](https://platform.claude.com/docs/en/models/z-2/overview) | 1 |\n## After\n| [Claude W 3](https://platform.claude.com/docs/en/models/w-3/overview) | 1 |\n") == ["claude-z-2"])
 pv, _, newv, _ = run({"agy": ["gemini-4-carbon-xhigh", "gemini-3.8-flash-xhigh"], "claude": ["claude-opus-5-5"]})
 check("an unpinned effort variant of a pinned version is still reported; a plain id of a pinned version is not", set(newv) == {"gemini-4-carbon-xhigh", "gemini-3.8-flash-xhigh"})
-pc, _, _, _ = run({"claude": ["claude-sonnet-5-6"], "agy": ["claude-sonnet-5-6-low", "claude-sonnet-5-6-medium", "claude-sonnet-5-6-high"]})
-check("Sonnet 5.6 plain moves `current`, its agy effort variants do not take it over", pc["families"]["claude-sonnet"]["current"] == "claude-sonnet-5-6" and "claude-sonnet-5-6-medium" in pc["allowed"]["agy"])
+pc, _, _, _ = run({"claude": ["claude-sonnet-5-7"], "agy": ["claude-sonnet-5-7-low", "claude-sonnet-5-7-medium", "claude-sonnet-5-7-high"]})
+check("Sonnet 5.7 plain moves `current`, its agy effort variants do not take it over", pc["families"]["claude-sonnet"]["current"] == "claude-sonnet-5-7" and "claude-sonnet-5-7-medium" in pc["allowed"]["agy"])
 # the policy over the Claude page (pins as they are today)
 p, log, new, reps = run({"claude": mp.claude_ids(PAGE)})
-check("claude mid: newer Sonnet added to allowed.claude and `current` moves", "claude-sonnet-5-6" in p["allowed"]["claude"] and p["families"]["claude-sonnet"]["current"] == "claude-sonnet-5-6")
-check("claude frontier: newer Opus is ask-first, never allowed", "claude-opus-5-6" in p["ask_owner_first"] and "claude-opus-5-6" not in sum(p["allowed"].values(), []))
+check("claude mid: newer Sonnet added to allowed.claude and `current` moves", "claude-sonnet-5-7" in p["allowed"]["claude"] and p["families"]["claude-sonnet"]["current"] == "claude-sonnet-5-7")
+check("claude frontier: newer Opus is ask-first, never allowed", "claude-opus-5-7" in p["ask_owner_first"] and "claude-opus-5-7" not in sum(p["allowed"].values(), []))
 check("claude: older and legacy ids (opus 5.5/4.8, sonnet 5.5/4.6, haiku 4.5) cause no report and no change", not any(x in json.dumps(p) for x in ("claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5")) and not any(x in new for x in ("claude-opus-5-5", "claude-opus-4-8", "claude-sonnet-4-6", "claude-haiku-4-5")))
-check("claude: an unknown family gets ONE report, for its newest version", new == ["claude-fable-5-2"] and len(reps) == 1 and "docs.claude.com" in open(reps[0]).read())
+check("claude: an unknown family gets ONE report, for its newest version", new == ["claude-fable-5-3"] and len(reps) == 1 and "docs.claude.com" in open(reps[0]).read())
 check("claude: the pinned weaker id is untouched", p["allowed"]["claude"].count("claude-haiku-5-5") == 1)
 p2, _, new2, _ = run({"claude": []})
 check("claude: nothing read, nothing removed or reported", p2 == base and not new2)
-p3, log3, _, _ = run({"claude": ["claude-opus-5-6", "claude-opus-5-7"]})
-check("claude frontier chain: both ask-first, none allowed", {"claude-opus-5-6", "claude-opus-5-7"} <= set(p3["ask_owner_first"]) and not any("claude-opus" in x for x in sum(p3["allowed"].values(), [])))
+p3, log3, _, _ = run({"claude": ["claude-opus-5-7", "claude-opus-5-8"]})
+check("claude frontier chain: both ask-first, none allowed", {"claude-opus-5-7", "claude-opus-5-8"} <= set(p3["ask_owner_first"]) and not any("claude-opus" in x for x in sum(p3["allowed"].values(), [])))
 page1 = os.path.join(tmp, "page1.md"); open(page1, "w").write("## All models\n| [Claude Haiku 5.5](https://platform.claude.com/docs/en/models/haiku-5-5/overview) | 1M |\n")
 page2 = os.path.join(tmp, "page2.md"); open(page2, "w").write(PAGE)
 env = dict(os.environ, PATH=bindir + ":" + os.environ["PATH"], XDG_STATE_HOME=os.path.join(tmp, "state"), HOME=tmp, CLAUDE_MODELS_URL="file://" + page1)
@@ -171,8 +171,8 @@ check("e2e: report file + models.md note", os.path.exists(os.path.join(tmp, "sta
 # e2e 2: Claude page with new models; then an unreachable page
 r2 = subprocess.run(["bash", os.path.join(skill, "check-models.sh")], env=dict(env, CLAUDE_MODELS_URL="file://" + page2), capture_output=True, text=True, cwd=tmp)
 pins2 = json.load(open(os.path.join(skill, "pins.json"))); stamp2 = json.load(open(os.path.join(tmp, "state", "model-guard", "stamp.json")))
-check("e2e claude: Sonnet 5.6 added, tier moved; Opus 5.6 ask-first; Fable reported once", r2.returncode == 0 and "claude-sonnet-5-6" in pins2["allowed"]["claude"] and "claude-opus-5-6" in pins2["ask_owner_first"] and stamp2["new"] == ["claude-fable-5-2", "gemini-4-helium-low"])
-check("e2e claude: models.md current line follows", "claude-sonnet=claude-sonnet-5-6" in open(os.path.join(skill, "models.md")).read())
+check("e2e claude: Sonnet 5.7 added, tier moved; Opus 5.7 ask-first; Fable reported once", r2.returncode == 0 and "claude-sonnet-5-7" in pins2["allowed"]["claude"] and "claude-opus-5-7" in pins2["ask_owner_first"] and stamp2["new"] == ["claude-fable-5-3", "gemini-4-helium-low"])
+check("e2e claude: models.md current line follows", "claude-sonnet=claude-sonnet-5-7" in open(os.path.join(skill, "models.md")).read())
 snap = open(os.path.join(skill, "pins.json")).read()
 r3 = subprocess.run(["bash", os.path.join(skill, "check-models.sh")], env=dict(env, CLAUDE_MODELS_URL="file://" + os.path.join(tmp, "missing.md")), capture_output=True, text=True, cwd=tmp)
 check("e2e claude: unreachable page warns, exits 0, changes no pin", r3.returncode == 0 and "Claude models were NOT checked" in r3.stderr and open(os.path.join(skill, "pins.json")).read() == snap)
@@ -181,4 +181,13 @@ clog = os.path.join(tmp, "curl.log")
 subprocess.run(["bash", os.path.join(skill, "check-models.sh")], env=dict(env, CLAUDE_MODELS_URL="https://evil.example/x.md", CURL_LOG=clog), capture_output=True, text=True, cwd=tmp)
 cl = open(clog).read()
 check("e2e claude: a non-file URL override is ignored, only the official page is fetched, https only", "evil.example" not in cl and "https://platform.claude.com/docs/en/models/overview.md" in cl and "--proto =https --proto-redir =https " in cl)
+# the pins as they are today (not a fixture). Version-agnostic, so a later auto-update does not break them; the exact-id check runs only in the private repo (the public export has no overlay folder and its pins carry no decisions)
+allowed_all = set(sum(base["allowed"].values(), []))
+check("pins: no id is both ask-first and allowed", not (set(base["ask_owner_first"]) & allowed_all))
+check("pins: no allowed id belongs to an ask-first family", not any(re.fullmatch(f["match"], i) for f in base.get("families", {}).values() if f.get("ask_first") for i in allowed_all))
+check("pins: every mid family has a `current` and it is allowed", all(f.get("current") in allowed_all for f in base.get("families", {}).values() if f.get("tier") == "mid" or "current" in f))
+dec = [x for x in base.get("decisions", []) if x.get("tier") == "frontier"]
+check("pins: each frontier decision id is ask-first, known-not-adopted and in no allowed list", all(i in base["ask_owner_first"] and i in base["known_not_adopted"] and i not in allowed_all for x in dec for i in x["ids"]))
+private = os.path.exists(os.path.join(root, "..", "..", "export", "overlay"))  # the overlay folder is merged away in the public export (same test as the official_docs check above)
+check("pins (private repo only): the 2026-12-22 Fable 5.2 and Mythos 5.2 decision is recorded, and both are ask-first and not adopted", not private or ({"claude-fable-5-2", "claude-mythos-5-2"} <= {i for x in dec for i in x["ids"]} and {"claude-fable-5-2", "claude-mythos-5-2"} <= set(base["ask_owner_first"]) & set(base["known_not_adopted"])))
 sys.exit(1 if bad else 0)

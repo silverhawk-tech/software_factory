@@ -13,6 +13,11 @@ OVERLAY = ROOT / "export" / "overlay"
 README = (OVERLAY / "README.md") if (OVERLAY / "README.md").is_file() else ROOT / "README.md"
 DOC = (OVERLAY / "docs" / "installer.md") if (OVERLAY / "docs" / "installer.md").is_file() else ROOT / "docs" / "installer.md"
 REPO = "silverhawk-tech/software_factory"  # the public repo's own path; the export keeps exactly this string
+CREDITS = {f"https://github.com/{r}" for r in (  # the shout-out in the README; exact links only
+    "mattpocock/skills", "obra/superpowers", "DietrichGebert/ponytail", "pbakaus/impeccable", "johnz4021/illuminate",
+    "cathrynlavery/diagram-design", "alibaba/open-code-review", "NVIDIA/SkillSpector")}
+CI_PAGE = f"https://github.com/{REPO}/actions/workflows/ci.yml"  # the badge links here
+CI_BADGE = f"{CI_PAGE}/badge.svg?branch=main"
 RUN_RE = re.compile(r'(\bbash\s+)?("?[\w$~./{}-]*install\.sh"?)\s+--')
 FLAG_RE = re.compile(r"(?<![\w-])--[a-z][a-z-]*")
 NODE = r'[A-Za-z]\w*(?:\[[^\[\]"]*\])?'
@@ -73,10 +78,15 @@ class ReadmePublicTest(unittest.TestCase):
                 self.assertIn(flag, known, f"{name} names {flag}, which neither install.sh --help nor get.sh has")
 
     def test_download_urls_point_at_the_public_repo(self):
-        urls = re.findall(r"https://github\.com/\S+", self.text + self.doc)
+        urls = re.findall(r'https://github\.com/[^\s)"]+', self.text + self.doc)
         self.assertTrue(urls)
-        for u in urls:
+        for u in set(urls) - CREDITS - {CI_PAGE, CI_BADGE}:
             self.assertTrue(u.startswith(f"https://github.com/{REPO}/releases/latest/download/get.sh"), u)
+
+    def test_ci_badge_names_a_workflow_that_runs_on_main(self):
+        self.assertIn(f'<a href="{CI_PAGE}"><img alt="CI" src="{CI_BADGE}"></a>', self.text)
+        workflow = README.parent / ".github" / "workflows" / CI_PAGE.rsplit("/", 1)[1]
+        self.assertRegex(workflow.read_text(encoding="utf-8"), r"(?m)^on:\n(  .*\n)*?  push:\n    branches: \[main\]$")
 
     def test_get_sh_default_base_is_the_public_repo(self):
         self.assertIn(f"https://github.com/{REPO}/releases/download/$tag", (ROOT / "get.sh").read_text(encoding="utf-8"))

@@ -8,6 +8,10 @@ def row(c, f, h, m=0): return {"tickets": c, "files": f, "risky": 0, "active_h":
 def hist(n, hours, start=0):
     return [{**row(2, 3, hours, start + i), "repo": "r", "pr": start + i} for i in range(n)]
 
+def _w(d, rows):
+    import json
+    f = os.path.join(d, "n.jsonl"); open(f, "w").write("".join(json.dumps(r) + "\n" for r in rows)); return f
+
 class T(unittest.TestCase):
     def test_refit_not_due_then_adopts_only_if_better(self):
         old = hist(20, 1.0)
@@ -94,7 +98,8 @@ class T(unittest.TestCase):
         ev = os.path.join(d, "ev.txt"); open(ev, "w").write("ok\nPASS\n")
         tool = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "hooks", "stage-record.py")
         env = dict(os.environ, PATH=d + os.pathsep + os.environ["PATH"], FAKE_PR=pj, XDG_STATE_HOME=d)
-        r = subprocess.run([sys.executable, tool, "record", "review", "9", "--sha", sha, "--writer", "claude", "--by", "gemini", "--evidence", ev], capture_output=True, text=True, env=env, cwd=d)
+        env.pop("CLAUDECODE", None)
+        r = subprocess.run([sys.executable, tool, "record", "review", "9", "--sha", sha, "--writer", "codex", "--by", "gemini", "--evidence", ev], capture_output=True, text=True, env=env, cwd=d)
         self.assertEqual(r.returncode, 0, r.stdout)
         old = os.environ.get("XDG_STATE_HOME"); os.environ["XDG_STATE_HOME"] = d
         try:
@@ -108,6 +113,64 @@ class T(unittest.TestCase):
         finally:
             if old is None: os.environ.pop("XDG_STATE_HOME")
             else: os.environ["XDG_STATE_HOME"] = old
+
+    def test_tokens_per_pr_manager_and_delegates(self):
+        import json, tempfile
+        d = tempfile.mkdtemp(dir=_TMP.name)
+        def line(mid, br, cwd, **u): return json.dumps({"gitBranch": br, "cwd": cwd, "timestamp": "2026-12-22T10:00:00Z", "message": {"id": mid, "role": "assistant", "content": "SECRET-TEXT-123", "usage": u}})
+        with open(os.path.join(d, "a.jsonl"), "w") as f:
+            f.write(line("m1", "feat/t", "/h/.w/r-1", input_tokens=2, cache_creation_input_tokens=100, cache_read_input_tokens=1000, output_tokens=10) + "\n")
+            f.write(line("m1", "feat/t", "/h/.w/r-1", input_tokens=2, cache_creation_input_tokens=100, cache_read_input_tokens=1000, output_tokens=30) + "\n")  # the same streamed message again, larger
+            f.write(line("m2", "feat/t", "/h/r", input_tokens=1, output_tokens=5) + "\n")
+            f.write(line("m3", "other", "/h/r", input_tokens=999, output_tokens=999) + "\n")  # another branch
+            f.write(line("m4", "feat/t", "/h/elsewhere", input_tokens=999, output_tokens=999) + "\n")  # another repo
+            f.write(line("m6", "feat/t", "/h/r-unrelated", input_tokens=999, output_tokens=999) + "\n")  # a folder that only starts with the repo name is another repo
+            f.write(line("m5", "feat/t", "/h/r") .replace('"usage": {}', '"usage": {"input_tokens": null, "output_tokens": true}') + "\n")  # no valid count: skipped, not counted as 0
+            f.write(line("m1", "feat/t", "/h/.w/r-1", input_tokens=2, output_tokens=40) + "\n")  # a later chunk without cache counters must not erase the cache_read already seen
+            f.write(line("m1", "feat/t", "/h/.w/r-1", input_tokens=1, cache_creation_input_tokens=7, cache_read_input_tokens=3, output_tokens=5) + "\n")  # a later chunk with SMALLER counters must not lower what was seen (largest of each counter wins, not the last)
+            f.write("not json\n")
+        r = e.manager_tokens("r", "feat/t", pattern=os.path.join(d, "*.jsonl"))
+        self.assertEqual(r, {"fresh": 2 + 100 + 40 + 1 + 5, "cache_read": 1000, "messages": 2})  # one count per message id, usage only
+        self.assertNotIn("SECRET-TEXT-123", json.dumps(r))
+        self.assertIsNone(e.manager_tokens("r", "no/such", pattern=os.path.join(d, "*.jsonl")))  # unknown, never 0
+        self.assertIsNone(e.manager_tokens("r", "feat/t", pattern=os.path.join(d, "none*.jsonl")))
+        log = os.path.join(d, "delegations.jsonl")
+        with open(log, "w") as f:
+            for r_ in ({"branch": "feat/t", "tokens": 100, "time": 1}, {"branch": "feat/t", "tokens": None, "time": 2}, {"branch": "feat/t", "tokens": 7, "time": 99}, {"branch": "other", "tokens": 5, "time": 1}): f.write(json.dumps(r_) + "\n")
+        self.assertEqual(e.delegate_tokens("feat/t", merged=50, log=log), {"tokens": 100, "runs": 2, "runs_without_tokens": 1})  # a run after the merge is not this PR's
+        self.assertEqual(e.delegate_tokens("feat/n", log=_w(d, [{"branch": "feat/n", "tokens": None, "time": 1}])), {"tokens": None, "runs": 1, "runs_without_tokens": 1})  # runs seen, no count: unknown, not 0
+        self.assertIsNone(e.delegate_tokens("nobody", log=log))
+        self.assertIsNone(e.delegate_tokens("feat/t", log=os.path.join(d, "missing.jsonl")))
+
+    def test_actual_records_tokens_next_to_hours(self):
+        """cmd_actual end to end with the outside world replaced: the record gets tokens, the old keys stay, unknown is `not recorded`"""
+        import argparse, contextlib, io
+        saved = {k: getattr(e, k) for k in ("gh", "feature_row", "transcript_events", "delegate_spans", "aidlc_path", "update_aidlc", "manager_tokens", "delegate_tokens")}
+        got = {}
+        e.gh = lambda *a: {"headRefName": "feat/t", "mergedAt": "2026-12-22T10:00:00Z"} if a[0] == "pr" else {"nameWithOwner": "o/r"}
+        e.feature_row = lambda *a: {"pr": 9, "wall_h": 1.234, "active_h": 0.5}
+        e.transcript_events = lambda repos: {}; e.delegate_spans = lambda: ()
+        e.aidlc_path = lambda: ("/x", "feat/t"); e.update_aidlc = lambda k, v: got.update({k: v})
+        try:
+            e.manager_tokens = lambda *a, **k: {"fresh": 10, "cache_read": 20, "messages": 2}
+            e.delegate_tokens = lambda *a, **k: {"tokens": 7, "runs": 2, "runs_without_tokens": 1}
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out): e.cmd_actual(argparse.Namespace(pr="9", repo="o/r"))
+            self.assertEqual(got["actual"], {"pr": 9, "wall_h": 1.23, "active_h": 0.5, "tokens": {"manager": {"fresh": 10, "cache_read": 20, "messages": 2}, "delegates": {"tokens": 7, "runs": 2, "runs_without_tokens": 1}}})
+            self.assertIn("manager 10 fresh + 20 cache-read, delegates 7 (1 of 2 runs had no token count)", out.getvalue())
+            e.manager_tokens = lambda *a, **k: None; e.delegate_tokens = lambda *a, **k: {"tokens": None, "runs": 1, "runs_without_tokens": 1}
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out): e.cmd_actual(argparse.Namespace(pr="9", repo="o/r"))
+            self.assertEqual(got["actual"]["tokens"]["manager"], "not recorded")  # never 0
+            self.assertIn("manager not recorded, delegates not recorded", out.getvalue())
+            self.assertEqual(got["actual"]["tokens"]["delegates"], {"tokens": None, "runs": 1, "runs_without_tokens": 1})  # runs seen, no count: null tokens, not 0
+            e.delegate_tokens = lambda *a, **k: None  # no run at all for the branch
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out): e.cmd_actual(argparse.Namespace(pr="9", repo="o/r"))
+            self.assertEqual(got["actual"]["tokens"]["delegates"], "not recorded")
+            self.assertNotIn("runs had no token count", out.getvalue())
+        finally:
+            for k, v in saved.items(): setattr(e, k, v)
 
     def test_stage_hours_and_not_enough_history(self):
         rows = [{**r, "stages": {"qa": 0.3}} for r in hist(5, 1.0)]

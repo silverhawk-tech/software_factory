@@ -133,6 +133,7 @@ def merge_hooks(
     target_data: dict[str, Any],
     rendered_section: dict[str, Any],
     prefix: str,
+    prune_other_events: bool = False,
 ) -> dict[str, Any]:
     """Merge rendered_section into target_data['hooks'], preserving unrelated data."""
     if not isinstance(target_data, dict):
@@ -187,6 +188,21 @@ def merge_hooks(
             cleaned_groups[pos:pos] = to_insert
 
         target_hooks[event] = cleaned_groups
+
+    if prune_other_events:
+        other_hooks = {
+            event: groups
+            for event, groups in target_hooks.items()
+            if event not in rendered_section
+        }
+        if other_hooks:
+            cleaned_other, _ = remove_hooks({"hooks": other_hooks}, rendered_section, prefix)
+            new_other = cleaned_other.get("hooks", {})
+            for event in other_hooks:
+                if event in new_other:
+                    target_hooks[event] = new_other[event]
+                else:
+                    del target_hooks[event]
 
     return merged
 
@@ -356,7 +372,12 @@ def merge_file(
         if not removed:
             return False, ""
     else:
-        merged_data = merge_hooks(target_data, rendered_section, prefix)
+        merged_data = merge_hooks(
+            target_data,
+            rendered_section,
+            prefix,
+            prune_other_events=section.endswith("-minimal"),
+        )
 
     new_text = json.dumps(merged_data, indent=2, ensure_ascii=False) + "\n"
 
@@ -385,7 +406,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--section",
         required=True,
-        choices=("claude", "codex"),
+        choices=("claude", "codex", "claude-minimal", "codex-minimal"),
         help="Section key in template",
     )
     parser.add_argument("--prefix", required=True, help="Installed current directory prefix")

@@ -3,10 +3,13 @@
 PLAIN GOAL: Leave a small proof, tied to the exact head commit of a PR, that review and QA happened before the merge and smoke after it, and show release approval when needed.
 Not a hook: a command the manager runs. Records live in ~/.local/state/model-guard/stage-records.json (key repo#head-sha, so any new commit voids them).
 Also writes .aidlc/<branch>.json in the current checkout when it is on the PR's branch: feature, branch, pr, stage, steps{review,qa,ci,...: sha, by, at (UTC ISO time of the step)}, started (UTC time the file was first written), next (empty, reserved).
-  record review <pr> --sha <40-hex> --writer <claude,gemini,...> --by <provider> --evidence <file>   reviewer must differ from every writer (single-provider mode: same provider, add --writer-model/--reviewer-model); evidence's last non-empty line must be the verdict PASS alone
+  record review <pr> --sha <40-hex> --writer <claude,gemini,...> [--writer-reason "<why>"] [--tier small|default|full] --by <provider> --evidence <file>   reviewer must differ from every writer (single-provider mode: same provider, add --writer-model/--reviewer-model); evidence's last non-empty line must be the verdict PASS alone
   record qa     <pr> --sha <40-hex> --by <provider> --evidence <file> --criteria <ids file>                                 refused unless CI is green on that sha now; evidence's last non-empty line must be the verdict PASS alone; the evidence must also hold a ```qa-receipt JSON block (skills/qa/SKILL.md), checked here
   record smoke  <pr> --sha <40-hex> --by <provider> --evidence <smoke report>                         after the merge, once the build is live (stage 10); PASS or FAIL, the report names any follow-up; with a ```smoke-receipt block (required when the project has a qa block in reference/projects.json) every deployed commit must equal the merge commit and the script hash the committed script (run inside the checkout)
   record ownercheck <pr> --sha <40-hex> --by owner --evidence <note>                                   only after the owner says so in chat; after a merge into PROD
+  check  <pr> --stage review|qa --sha <40-hex> --evidence <file> [--criteria <ids file>]               read-only: run the same evidence checks as record (reply extraction, verdict, QA receipt + file:line) without writing state
+  review-findings <pr> --sha <40-hex> --by <provider> --evidence <file> [--tier small|default|full]   log one review round (any verdict) into review-findings.jsonl: counts, severity and file path per finding, never the text; `record review` logs its PASS round itself
+  review-outcome  <pr> --id <r1.2> --outcome fixed|declined|follow-up|false [--class <slug>]   the manager's call on one logged finding (receiving-code-review)
   waive  review|qa|smoke <pr> --sha <40-hex>                                                           only after the owner says so in chat
   status <pr>                                                                                          what is recorded for the current head
   preflight <pr> --criteria <ids file> [--surfaces <file>] [--brief <file>]   before launching QA: the ids file holds bare ids, and the surface file is the current `surfaces <pr>` output for the PR head; exits 2 with the reason
@@ -16,7 +19,7 @@ Add -R owner/repo outside the repo folder (except record qa: run it inside the c
 """
 import argparse, datetime, fcntl, json, os, re, subprocess, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-import projects, dsconfig, lane
+import projects, dsconfig, lane, review_findings, writer, delegate_out
 
 DB = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "model-guard", "stage-records.json")
 def _tiers(provider):
@@ -30,15 +33,14 @@ try:
 except ValueError as e:
     _POLICY, POLICY_ERR = {}, str(e)
 REQUIRED = {k: v["required"] for k, v in _POLICY.items() if "required" in v}
-RELEASE = {k: v["release_base"] for k, v in _POLICY.items() if "release_base" in v}
 DEPLOY = {k: v["deploy"] for k, v in _POLICY.items() if "deploy" in v}
 QA = {k: v["qa"] for k, v in _POLICY.items() if "qa" in v}  # QA kit block (skills/qa-setup); none = level 0 checks only
-PROD = {k: (v,) for k, v in RELEASE.items()}
+PROD = {k: (v["release_base"],) for k, v in _POLICY.items() if "release_base" in v and "release_head" not in v}  # a project that marks releases by branch name (release_head) has no separate PROD branch: its release PR is not a PROD deploy
 
 def die(m): print("stage-record:", m); sys.exit(2)
 
 def view(pr, repo):
-    cmd = ["gh", "pr", "view", pr] + (["-R", repo] if repo else []) + ["--json", "headRefOid,url,statusCheckRollup,baseRefName,state,isDraft,headRefName,title,mergeCommit"]
+    cmd = ["gh", "pr", "view", pr] + (["-R", repo] if repo else []) + ["--json", "headRefOid,url,statusCheckRollup,baseRefName,state,isDraft,headRefName,title,mergeCommit,additions,deletions"]
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
         if r.returncode: die("cannot read PR %s (%s)" % (pr, r.stderr.strip()[:120]))
@@ -136,13 +138,39 @@ def journey_warnings(r, qa, need, waived):  # level-0 journeys checks, WARN mode
         elif s in qa["real_env_required"] and all(i["env"] == "mock" for i in good if i["surface"] == s): w.append("surface %s needs a journey outside mocks (local-real, dev or preview); every journey on it is mock" % s)
     return w
 
-def receipt_errors(txt, base, sha, crit, qa=None):  # QA receipt (skills/qa/SKILL.md): returns (errors, shown), shown = items recorded but never collapsed into a bare PASS
+_LINE_REF_FULL = re.compile(r"(.+?):(\d+)(?:-(\d+))?")
+_LINE_REF_SCAN = re.compile(r"([^\s,;()\[\]<>'\"`*]+):(\d+)(?:-(\d+))?")
+
+def _resolve_ref(path, ev_dir):
+    if ev_dir and not os.path.isabs(path):
+        cand = os.path.join(ev_dir, path)
+        if os.path.isfile(cand):
+            return cand
+    return path if os.path.isfile(path) else ""
+
+def _check_line_refs(item_name, ref, ev_dir, line_counts, err):
+    """Refuse any cited path:line (or path:start-end) whose file exists and has fewer lines than cited."""
+    m = _LINE_REF_FULL.fullmatch(ref.strip())
+    matches = [m] if (m and _resolve_ref(m.group(1), ev_dir)) else list(_LINE_REF_SCAN.finditer(ref))
+    for mm in matches:
+        path, s1, s2 = mm.group(1), mm.group(2), mm.group(3)
+        fp = _resolve_ref(path, ev_dir)
+        if not fp: continue
+        if fp not in line_counts:
+            try: line_counts[fp] = len(open(fp, errors="replace").read().splitlines())
+            except OSError: continue
+        nlines = line_counts[fp]
+        start, end = int(s1), int(s2) if s2 else int(s1)
+        if start < 1 or end < start or end > nlines:
+            err.append("%s: evidence cites %s:%s, but the file has only %d line(s)" % (item_name, path, s1 + ("-" + s2 if s2 else ""), nlines))
+
+def receipt_errors(txt, base, sha, crit, qa=None, ev_dir=None):  # QA receipt (skills/qa/SKILL.md): returns (errors, shown), shown = items recorded but never collapsed into a bare PASS
     m = re.findall(r"^```qa-receipt[ \t]*\n(.*?)^```[ \t]*$", txt, re.S | re.M)
     if len(m) != 1: return ["need exactly one ```qa-receipt JSON block, found %d" % len(m)], []
     try: r = json.loads(m[0], object_pairs_hook=nodup)
     except ValueError as e: return ["qa-receipt is not valid JSON (%s)" % e], []
     if not isinstance(r, dict): return ["qa-receipt must be a JSON object"], []
-    err, shown, t = [], [], r.get("tests")
+    err, shown, t, line_counts = [], [], r.get("tests"), {}
     num = lambda v: isinstance(v, int) and not isinstance(v, bool)
     if not (isinstance(t, dict) and num(t.get("expected")) and num(t.get("observed")) and t["expected"] > 0): err.append("tests.expected and tests.observed must be integers, expected > 0")
     elif t["observed"] < t["expected"]: err.append("observed %d tests, expected %d: a run that ran fewer than named is a FAIL" % (t["observed"], t["expected"]))
@@ -164,7 +192,10 @@ def receipt_errors(txt, base, sha, crit, qa=None):  # QA receipt (skills/qa/SKIL
             ids.add(n); o = i.get("outcome")
             if not isinstance(o, str) or o not in OUT: err.append("%s has no valid outcome (one of %s)" % (n, ", ".join(sorted(OUT)))); continue
             if not ne(i.get("evidence")): err.append("%s: outcome %s has no evidence pointer (for a waived NOT TESTED, point at the waiver)" % (n, o))
-            if o == "failed-then-recovered" and not ne(i.get("first_failure")): err.append("%s: failed-then-recovered needs first_failure (the original failure evidence)" % n)
+            else: _check_line_refs(n, i["evidence"], ev_dir, line_counts, err)
+            if o == "failed-then-recovered":
+                if not ne(i.get("first_failure")): err.append("%s: failed-then-recovered needs first_failure (the original failure evidence)" % n)
+                else: _check_line_refs(n, i["first_failure"], ev_dir, line_counts, err)
             if o in ("fail", "NOT TESTED") and n not in waived: err.append("%s: %s, and no waiver with a reason" % (n, o))
             if o != "pass": shown.append("%s %s: %s" % (o, n, waived.get(n) or i.get("first_failure") or i.get("evidence") or ""))
         return ids
@@ -178,6 +209,39 @@ def receipt_errors(txt, base, sha, crit, qa=None):  # QA receipt (skills/qa/SKIL
     if qa is not None or "journeys" in r:  # a project with a qa block, or any receipt that brings journeys
         shown += ["journeys: " + x for x in journey_warnings(dict(r, _sha=sha), qa, need, waived)]
     return err, shown
+
+def check_evidence(stage, evidence, base, sha, criteria=None, qa=None):
+    """Shared evidence check for `record review|qa` and `check --stage review|qa`.
+    Returns (reply_text, not_clean_list, errors_list). Never writes state."""
+    try: ok = os.path.isfile(evidence) and os.path.getsize(evidence) > 0
+    except OSError: ok = False
+    if not ok: return "", [], ["evidence file missing or empty: " + evidence]
+    try: raw = open(evidence, errors="replace").read()
+    except OSError: return "", [], ["evidence file unreadable: " + evidence]
+    txt, derr = delegate_out.extract_reply(raw)
+    if derr: return "", [], ["evidence %s: %s" % (evidence, derr)]
+    # DECISION: the verdict must be the last non-empty line alone; text after it is refused
+    # because a note after PASS can hide a failure and the receipt/verdict pair is the audit trail.
+    lines = [l for l in txt.splitlines() if l.strip()]
+    m = re.fullmatch(r"[\W_]*(PASS|FAIL)(?:-with-notes)?[\W_]*", lines[-1]) if lines else None
+    last = m.group(1) if m else "none"
+    errs, rcpt = [], []
+    if last != "PASS":
+        if last == "FAIL":
+            errs.append("evidence verdict is not PASS: %s (last verdict: FAIL). Rerun the stage or fix the cause; do not record a failing stage." % evidence)
+        else:
+            offending = lines[-1].strip()[:80] if lines else "(empty)"
+            errs.append("evidence verdict is not PASS: %s (last line: %r). The verdict must be the last line alone; ask the delegate to end with it, or fix the report." % (evidence, offending))
+    if stage == "qa" and (last == "PASS" or criteria):
+        try: crit = {l.strip() for l in open(criteria or os.devnull, errors="replace") if l.strip()}
+        except OSError: crit = set()
+        if not crit:
+            errs.append("record qa needs --criteria <file>: one acceptance-criterion id per line, written by the manager from the spec or tickets, not by the QA run.")
+        else:
+            rerr, shown = receipt_errors(txt, base, sha, crit, qa, ev_dir=os.path.dirname(os.path.abspath(evidence)))
+            if rerr: errs.extend(rerr)
+            rcpt = shown
+    return txt, rcpt, errs
 
 
 def smoke_errors(txt, d, repo):  # ```smoke-receipt (skills/smoke/SKILL.md): errors refuse the record; a FAIL verdict with a consistent receipt is recordable
@@ -234,10 +298,17 @@ def load():
     except Exception: return {}
     return d if isinstance(d, dict) else {}
 
+def _is_minimal():
+    try:
+        with open(os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "..", "install.json"), encoding="utf-8") as f:
+            return json.load(f).get("profile") == "minimal"
+    except Exception:
+        return False
+
 def stages_needed(d):  # (stages, docs?) before the merge: qa drops out only when the live file list says docs-only (hooks/lane.py), the same call guard-merge makes
     u = d["url"].rstrip("/").split("/")
     docs = lane.pr_is_docs(u[-4] + "/" + u[-3], u[-1], d["headRefOid"], _POLICY.get(u[-3], {}).get("docs_lane"), top_of() or None)
-    st = _POLICY.get(u[-3], {}).get("stages", ("review", "qa"))  # the same stage list guard-merge reads
+    st = _POLICY.get(u[-3], {}).get("stages", ("review",) if _is_minimal() else ("review", "qa"))  # the same stage list guard-merge reads
     return (tuple(s for s in st if s != "qa") if docs else tuple(st)), docs
 
 def key(d): return d["url"].rstrip("/").split("/")[-3] + "#" + d["headRefOid"]
@@ -290,7 +361,10 @@ def feature_file(d, stage, rec):  # the Feature's state file, .aidlc/<branch>.js
 def main(a):
     p = argparse.ArgumentParser(prog="stage-record"); sub = p.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("record"); r.add_argument("stage", choices=["review", "qa", "smoke", "ownercheck"]); r.add_argument("pr"); r.add_argument("--sha", required=True)
-    r.add_argument("--by", required=True); r.add_argument("--writer", default=""); r.add_argument("--evidence", required=True); r.add_argument("--writer-model", default=""); r.add_argument("--reviewer-model", default=""); r.add_argument("--criteria"); r.add_argument("-R", "--repo")
+    r.add_argument("--by", required=True); r.add_argument("--writer", default=""); r.add_argument("--writer-reason", default=""); r.add_argument("--evidence", required=True); r.add_argument("--writer-model", default=""); r.add_argument("--reviewer-model", default=""); r.add_argument("--criteria"); r.add_argument("--tier", choices=["small", "default", "full"]); r.add_argument("-R", "--repo")
+    ck = sub.add_parser("check"); ck.add_argument("pr"); ck.add_argument("--stage", required=True, choices=["review", "qa"]); ck.add_argument("--sha", required=True); ck.add_argument("--evidence", required=True); ck.add_argument("--criteria"); ck.add_argument("-R", "--repo")
+    rf = sub.add_parser("review-findings"); rf.add_argument("pr"); rf.add_argument("--sha", required=True); rf.add_argument("--by", required=True); rf.add_argument("--evidence", required=True); rf.add_argument("--tier", choices=["small", "default", "full"]); rf.add_argument("-R", "--repo")
+    ro = sub.add_parser("review-outcome"); ro.add_argument("pr"); ro.add_argument("--id", required=True); ro.add_argument("--outcome", required=True); ro.add_argument("--class", dest="cls"); ro.add_argument("-R", "--repo")
     w = sub.add_parser("waive"); w.add_argument("stage", choices=["review", "qa", "smoke"]); w.add_argument("pr"); w.add_argument("--sha", required=True); w.add_argument("-R", "--repo")
     s = sub.add_parser("status"); s.add_argument("pr"); s.add_argument("-R", "--repo")
     u = sub.add_parser("surfaces"); u.add_argument("pr"); u.add_argument("-R", "--repo")
@@ -299,6 +373,22 @@ def main(a):
     x = p.parse_args(a)
     if POLICY_ERR: die("project policy file unreadable (%s)" % POLICY_ERR)
     d = view(x.pr, x.repo)
+    rk = (d["url"].rstrip("/").split("/")[-3], d["url"].rstrip("/").split("/")[-1])
+    if x.cmd == "review-outcome":
+        try: msg, ok = review_findings.set_outcome(rk[0], rk[1], x.id, x.outcome, x.cls)
+        except (OSError, ValueError) as e: die("findings log unusable (%s)" % type(e).__name__)
+        print("stage-record:", msg); return 0 if ok else 2
+    if x.cmd == "review-findings":
+        if not re.fullmatch(r"[0-9a-f]{40}", x.sha): die("--sha must be 40 hex characters.")
+        if x.by.lower() not in PROVIDERS: die("--by must be one of " + ", ".join(sorted(PROVIDERS)))
+        try:
+            if not os.path.isfile(x.evidence) or os.path.getsize(x.evidence) > 1 << 20: die("evidence must be a regular file under 1 MiB: " + x.evidence)
+            with open(x.evidence, errors="replace") as ef: raw = ef.read()
+            txt, derr = delegate_out.extract_reply(raw)
+            if derr: die("evidence %s: %s" % (x.evidence, derr))
+            msg, ok = review_findings.ingest(rk[0], rk[1], d["headRefName"], x.sha, x.by.lower(), txt, x.tier)
+        except (OSError, ValueError) as e: die("evidence or findings log unusable (%s)" % type(e).__name__)
+        print("stage-record:", msg); return 0 if ok else 2
     if x.cmd == "surfaces":
         need, serr = surface_list(d["baseRefName"], d["headRefOid"])
         if need is None: die(serr)
@@ -335,16 +425,21 @@ def main(a):
         print("lane", "docs (QA not required: full CI and one cross-provider review still are)" if docs else "normal")
         for st in need: print(st, "recorded" + (" (waived by owner)" if have.get(st, {}).get("waived") else "") if isinstance(have.get(st), dict) else "MISSING")
         repo = d["url"].rstrip("/").split("/")[-3]
-        if repo in RELEASE and d["baseRefName"] == RELEASE[repo]: print("owner approved" if isinstance(have.get("owner"), dict) else 'owner NEEDED (release PR: run "ask %s --sha %s", then the owner replies "approve release #%s")' % (d["url"].rstrip("/").split("/")[-1], d["headRefOid"], d["url"].rstrip("/").split("/")[-1]))
+        if projects.is_release(_POLICY.get(repo, {}), d["baseRefName"], d.get("headRefName")): print("owner approved" if isinstance(have.get("owner"), dict) else 'owner NEEDED (release PR: run "ask %s --sha %s", then the owner replies "approve release #%s")' % (d["url"].rstrip("/").split("/")[-1], d["headRefOid"], d["url"].rstrip("/").split("/")[-1]))
         if d.get("state") == "MERGED" and d["baseRefName"] in DEPLOY.get(repo, ()): print("smoke", ("recorded" + (" (waived by owner)" if have["smoke"].get("waived") else "")) if isinstance(have.get("smoke"), dict) else "MISSING (merged: smoke the live build, then record smoke)")
         if d.get("state") == "MERGED" and d["baseRefName"] in PROD.get(repo, ()): print("owner check", "recorded" if isinstance(have.get("ownercheck"), dict) else "MISSING (merged into PROD: the owner smokes it, then the owner's chat word and: record ownercheck %s --sha %s --by owner --evidence <note>)" % (d["url"].rstrip("/").split("/")[-1], d["headRefOid"]))
         print("ci", "green" if green(d) else "NOT green", "| head", d["headRefOid"])
         return 0 if all(isinstance(have.get(st), dict) for st in need) and green(d) else 2
     if len(x.sha) != 40 or any(c not in "0123456789abcdef" for c in x.sha): die("--sha must be the full 40-character commit id")
     if x.sha != d["headRefOid"]: die("PR head is %s, not %s; the head moved, redo the stage on the new head." % (d["headRefOid"], x.sha))
+    if x.cmd == "check":
+        _, _, errs = check_evidence(x.stage, x.evidence, d["baseRefName"], x.sha, x.criteria, QA.get(d["url"].rstrip("/").split("/")[-3]))
+        if errs: die("\n  - ".join(errs))
+        print("ok: verdict PASS, receipt ok" if x.stage == "qa" else "ok: verdict PASS")
+        return 0
     if x.cmd == "ask":  # marks the head the owner is shown, so "approve release #<n>" approves that head and nothing pushed later
         repo = d["url"].rstrip("/").split("/")[-3]
-        if RELEASE.get(repo) != d["baseRefName"]: die("not a release PR (base %s); development PRs are merged by the manager, no owner question." % d["baseRefName"])
+        if not projects.is_release(_POLICY.get(repo, {}), d["baseRefName"], d.get("headRefName")): die("not a release PR (base %s, head %s); development PRs are merged by the manager, no owner question." % (d["baseRefName"], d.get("headRefName")))
         if d.get("state") != "OPEN" or d.get("isDraft"): die("the PR must be open and not a draft.")
         have = load().get(key(d), {})
         if not (all(isinstance(have.get(st), dict) for st in stages_needed(d)[0]) and green(d)): die("review, QA (not in the docs lane) and green CI first; ask the owner only when every gate passed on %s." % x.sha[:7])
@@ -359,24 +454,14 @@ def main(a):
         if d.get("state") != "MERGED": die("the owner check comes after the merge; #%s is %s." % (d["url"].rstrip("/").split("/")[-1], d.get("state")))
         if d["baseRefName"] not in PROD.get(repo, ()): die("a merge into %s does not reach PROD here; no owner check needed." % d["baseRefName"])
     if x.cmd == "waive": put(d, x.stage, {"waived": True}); print("waiver recorded for", x.stage, "(run only after the owner said so in chat)"); return 0
-    try: ok = os.path.isfile(x.evidence) and os.path.getsize(x.evidence) > 0
-    except OSError: ok = False
-    if not ok: die("evidence file missing or empty: " + x.evidence)
     rcpt = []
     if x.stage in ("review", "qa"):
-        try: txt = open(x.evidence, errors="replace").read()
-        except OSError: die("evidence file unreadable: " + x.evidence)
-        lines = [l for l in txt.splitlines() if l.strip()]
-        m = re.fullmatch(r"[\W_]*(PASS|FAIL)(?:-with-notes)?[\W_]*", lines[-1]) if lines else None  # the last non-empty line is the verdict alone (markdown allowed), nothing else
-        last = m.group(1) if m else "none"
-        if last == "PASS" and x.stage == "qa":
-            try: crit = {l.strip() for l in open(x.criteria or os.devnull, errors="replace") if l.strip()}
-            except OSError: crit = set()
-            if not crit: die("record qa needs --criteria <file>: one acceptance-criterion id per line, written by the manager from the spec or tickets, not by the QA run.")
-            err, shown = receipt_errors(txt, d["baseRefName"], x.sha, crit, QA.get(d["url"].rstrip("/").split("/")[-3]))
-            if err: die("QA receipt refused (%s):\n  - %s" % (x.evidence, "\n  - ".join(err)))
-            rcpt = shown
-        if last != "PASS": die("evidence verdict is not PASS: %s (last verdict: %s). Rerun the stage or fix the cause; do not record a failing stage." % (x.evidence, last))
+        txt, rcpt, errs = check_evidence(x.stage, x.evidence, d["baseRefName"], x.sha, x.criteria, QA.get(d["url"].rstrip("/").split("/")[-3]))
+        if errs: die("\n  - ".join(errs))
+    else:
+        try: ok = os.path.isfile(x.evidence) and os.path.getsize(x.evidence) > 0
+        except OSError: ok = False
+        if not ok: die("evidence file missing or empty: " + x.evidence)
     by = x.by.lower()
     if x.stage == "ownercheck":
         if by != "owner": die("--by must be owner for ownercheck")
@@ -384,6 +469,10 @@ def main(a):
     if x.stage == "review":
         writers = {t.strip().lower() for t in x.writer.split(",") if t.strip()}
         if not writers or not writers <= PROVIDERS: die("--writer must list every code writer, delegates included, from " + ", ".join(sorted(PROVIDERS)))
+        writer_reason = " ".join(x.writer_reason.split())
+        if not _is_minimal():
+            err = writer.merge_check(d, {"writer": sorted(writers), "writer_reason": writer_reason}, _POLICY.get(d["url"].rstrip("/").split("/")[-3], {}), top_of() or None)
+            if err: die(err)
         same = by in writers
         wm, rm = x.writer_model.strip().casefold(), x.reviewer_model.strip().casefold()
         if same:  # single-provider review: exactly one configured agent, a higher model of it, and evidence that owns up to the weaker review
@@ -396,7 +485,9 @@ def main(a):
             if rank(rm) <= rank(wm): die("the reviewer model (%s) must be a higher tier than the writer's (%s); the same model (aliases and reasoning levels included) is not an independent review: ask the owner for the higher tier (Opus, Sol)." % (rm, wm))
             first = next((l.strip() for l in txt.splitlines() if l.strip()), "")
             if first != "SINGLE-PROVIDER REVIEW (weaker: same provider, different model)": die("single-provider evidence must start with the line 'SINGLE-PROVIDER REVIEW (weaker: same provider, different model)'.")
-        put(d, "review", dict({"by": by, "writer": sorted(writers), "evidence": x.evidence}, **({"same_provider": True, "writer_model": wm, "reviewer_model": rm} if same else {})))
+        try: print("stage-record:", review_findings.ingest(rk[0], rk[1], d["headRefName"], x.sha, by, txt, x.tier)[0])  # best-effort: the findings log never blocks a record
+        except Exception as e: print("stage-record: findings not logged (%s)" % type(e).__name__)
+        put(d, "review", dict({"by": by, "writer": sorted(writers), "evidence": x.evidence}, **({"writer_reason": writer_reason} if writer_reason else {}), **({"same_provider": True, "writer_model": wm, "reviewer_model": rm} if same else {})))
     elif x.stage == "smoke":
         try: stxt = open(x.evidence, errors="replace").read()
         except OSError: die("evidence file unreadable: " + x.evidence)

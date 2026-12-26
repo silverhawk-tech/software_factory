@@ -1,0 +1,5 @@
+{"type":"thread.started","thread_id":"00000000-0000-0000-0000-000000000014"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_1","type":"agent_message","text":"Inspecting diff.","phase":"commentary"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"No findings\n\n## Standards\n\nEverything looks fine.","phase":"final_answer"}}
+{"type":"turn.completed","usage":{"input_tokens":900,"cached_input_tokens":400,"cache_write_input_tokens":0,"output_tokens":160,"reasoning_output_tokens":35}}

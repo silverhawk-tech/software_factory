@@ -42,7 +42,7 @@ class TestWiring(unittest.TestCase):
     def test_hook_command_counts(self) -> None:
         claude_cmds = _iter_commands(self.wiring["claude"])
         codex_cmds = _iter_commands(self.wiring["codex"])
-        self.assertEqual(len(claude_cmds), 20)
+        self.assertEqual(len(claude_cmds), 21)
         self.assertEqual(len(codex_cmds), 3)
 
     def test_all_script_paths_exist_in_repo(self) -> None:

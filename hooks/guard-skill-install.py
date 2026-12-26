@@ -3,15 +3,23 @@
 PLAIN GOAL: Scan every NEW skill or plugin source with SkillSpector (static pass, no model call) before it is installed.
 BLOCKS WHEN: A command adds a plugin marketplace, plugin or skill from a repo, URL or path (`claude|codex plugin marketplace add|install`, `agy plugin install`, `npx skills add`) and that source has no scan from the last 24 h, or its scan found HIGH or CRITICAL issues the owner has not accepted.
 Also blocks `claude|codex plugin [marketplace] update` when a touched marketplace's upstream head has no accepted scan (official anthropics/example-org repos are exempt).
+For our own repo (OWN_REPO, pinned sources only), a new scan with HIGH/CRITICAL findings passes without an ack when the newest acked own-repo baseline is verified, execution_successful is true, gate files are unchanged, and no finding has a new match_fingerprint and file pair.
 IF BLOCKED: Run `python3 hooks/guard-skill-install.py scan <source>`, read the report, tell the owner what it found. Only after the owner says go in chat: `python3 hooks/guard-skill-install.py ack <source>`.
 Installing `name@marketplace` from a marketplace that was already added is not gated (the marketplace was). See hooks/README.md.
 """
-import hashlib, json, os, re, shlex, shutil, subprocess, sys, tempfile, time
+import os, sys
+# search hooks/ last so no file here can shadow a standard-library module
+_here = os.path.dirname(os.path.abspath(__file__))
+sys.path[:] = [p for p in sys.path if os.path.abspath(p) != _here]
+import hashlib, json, re, shlex, shutil, subprocess, tempfile, time
 
 ST = os.path.join(os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state"), "model-guard")
 DB = os.path.join(ST, "skill-scans.json")
 BIN = os.environ.get("SKILLSPECTOR", os.path.expanduser("~/.local/share/skillspector/venv/bin/skillspector"))
 MAX_AGE = 24 * 3600
+OWN_REPO = ""
+GATE_FILES = ("install.sh", "hooks/guard-skill-install.py", "hooks/dsconfig.py")
+CTRL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 PLUGINS = os.environ.get("CLAUDE_PLUGINS_DIR")  # tests only
 CFG = re.compile(r"\bCLAUDE_CONFIG_DIR=((?:'[^']*'|\"[^\"]*\"|\\.|[^\s;&|'\"\\])*)")
 
@@ -31,9 +39,8 @@ def plugins_dir(c, end):  # the config dir the update will use: the last CLAUDE_
     else: d = os.path.expanduser(os.environ.get("CLAUDE_CONFIG_DIR") or "~/.claude")
     if not os.path.isabs(d): return None  # relative to a cwd the command may change: fail closed
     return os.path.join(d, "plugins")
-_here = os.path.dirname(os.path.abspath(__file__))
 if _here not in sys.path:
-    sys.path.insert(0, _here)
+    sys.path.append(_here)
 try:
     import dsconfig
     _owners = list(dsconfig.load().get("trusted_owners", ()))
@@ -88,28 +95,167 @@ def save(db):
     os.makedirs(ST, exist_ok=True)
     json.dump(db, open(DB, "w"), indent=1)
 
+def file_sha(path):
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+def live_checkout():
+    try:
+        lc = dsconfig.load().get("live_checkout")
+        return os.path.realpath(os.path.expanduser(lc)) if isinstance(lc, str) and lc else None
+    except Exception:
+        return None
+
+def is_own_url(url):
+    if not OWN_REPO: return False
+    u = re.sub(r"\.git$", "", url.rstrip("/"))
+    return u in ("https://github.com/" + OWN_REPO, "git@github.com:" + OWN_REPO)
+
+def is_own(src):
+    if not OWN_REPO: return False
+    s = norm(src)
+    m = re.fullmatch(r"file://(.+)@([0-9a-fA-F]{40})", s)
+    if m:
+        lc = live_checkout()
+        if not lc or os.path.realpath(m.group(1)) != lc: return False
+        try: p = subprocess.run(["git", "-C", lc, "remote", "get-url", "origin"], capture_output=True, text=True, timeout=30)
+        except Exception: return False
+        return p.returncode == 0 and is_own_url(p.stdout.strip())
+    m = re.fullmatch(r"(https://github\.com/\S+|git@github\.com:\S+)@(\S+)", s)
+    return bool(m and is_own_url(m.group(1)))
+
+def load_verified_report(rec):
+    if not isinstance(rec, dict): return None, "record is not an object"
+    rep, want = rec.get("report"), rec.get("report_sha")
+    if not isinstance(rep, str) or not isinstance(want, str) or not want: return None, "missing report or report_sha"
+    try:
+        data = open(rep, "rb").read()
+    except OSError:
+        return None, "report unreadable"
+    if hashlib.sha256(data).hexdigest() != want: return None, "report_sha mismatch"
+    try:
+        d = json.loads(data.decode("utf-8"))
+    except Exception:
+        return None, "report is not valid json"
+    if not isinstance(d, dict) or not isinstance(d.get("issues"), list): return None, "report missing issues list"
+    return d, None
+
+def rec_commit(key, rec):
+    c = rec.get("commit") if isinstance(rec, dict) else None
+    if isinstance(c, str) and re.fullmatch(r"[0-9a-fA-F]{40}", c): return c
+    m = re.search(r"@([0-9a-fA-F]{40})$", key)
+    return m.group(1) if m else None
+
+def hc_issues(rep):
+    return [i for i in rep["issues"] if isinstance(i, dict) and i.get("severity") in ("HIGH", "CRITICAL")]
+
+def issue_fp(i):
+    fp = i.get("match_fingerprint")
+    return fp if isinstance(fp, str) and fp else None
+
+def issue_files(i):
+    files = set()
+    loc = i.get("location")
+    if isinstance(loc, dict) and isinstance(loc.get("file"), str) and loc["file"]:
+        files.add(loc["file"])
+    occ = i.get("occurrences")
+    if isinstance(occ, list):
+        for o in occ:
+            if isinstance(o, dict) and isinstance(o.get("file"), str) and o["file"]:
+                files.add(o["file"])
+    return files
+
+def clean_text(v):
+    if isinstance(v, (dict, list)): s = json.dumps(v, ensure_ascii=False)
+    elif v is None: s = ""
+    else: s = str(v)
+    return CTRL.sub("", s).replace("\n", "\n    ")  # indented so scanner text cannot pose as a line of ours
+
+def format_delta(d):
+    lines = []
+    for i in d["new"]:
+        loc = i.get("location")
+        if isinstance(loc, dict):
+            loc_s = str(loc.get("file", ""))
+            if loc.get("start_line") is not None: loc_s = "%s:%s" % (loc_s, loc["start_line"])
+        else:
+            loc_s = loc
+        lines.append("[%s] %s | category=%s | pattern=%s | confidence=%s" % (
+            clean_text(i.get("severity")), clean_text(loc_s),
+            clean_text(i.get("category")), clean_text(i.get("pattern")),
+            clean_text(i.get("confidence")),
+        ))
+        lines.append("  code_snippet: " + clean_text(i.get("code_snippet")))
+        lines.append("  explanation: " + clean_text(i.get("explanation")))
+    lines.append("%d new, %d unchanged" % (len(d["new"]), d["unchanged"]))
+    return "\n".join(lines) + "\n"
+
+def delta(src, rec, db):
+    cands = [(k, v) for k, v in db.items() if isinstance(v, dict) and v.get("acked") is True and isinstance(v.get("time"), (int, float)) and not isinstance(v.get("time"), bool) and is_own(k)]
+    if not cands: return None
+    bkey, brec = max(cands, key=lambda kv: kv[1]["time"])
+    base_rep, err = load_verified_report(brec)
+    if err: return {"ok": False, "usable": False, "reason": "baseline " + err}
+    cur_rep, err = load_verified_report(rec)
+    if err: return {"ok": False, "usable": False, "reason": "current " + err}
+    if cur_rep.get("execution_successful") is not True:
+        return {"ok": False, "usable": False, "reason": "current report execution_successful is not true"}
+    base_pairs = {(fp, f) for i in hc_issues(base_rep) if (fp := issue_fp(i)) for f in issue_files(i)}
+    new_issues, unchanged = [], 0
+    for i in hc_issues(cur_rep):
+        fp, files = issue_fp(i), issue_files(i)
+        if fp and files and all((fp, f) in base_pairs for f in files): unchanged += 1
+        else: new_issues.append(i)
+    bcommit, ccommit, lc = rec_commit(bkey, brec), rec_commit(src, rec), live_checkout()
+    if not lc: gate_err = "live_checkout unavailable"
+    elif not bcommit or not ccommit: gate_err = "missing baseline or current commit"
+    else:
+        gate_err = None
+        if not re.search(r"@[0-9a-fA-F]{40}$", src):
+            url, ref = src.rsplit("@", 1)
+            if ccommit not in (head(url, ref + "^{}"), head(url, ref)):
+                gate_err = "ref moved or unresolvable since the scan"
+        if not gate_err:
+            try:
+                p = subprocess.run(["git", "-C", lc, "diff", "--quiet", bcommit, ccommit, "--", *GATE_FILES], capture_output=True, timeout=30)
+                gate_err = None if p.returncode == 0 else ("gate files changed since baseline" if p.returncode == 1 else "git diff failed")
+            except Exception:
+                gate_err = "git diff failed"
+    ok = not new_issues and not gate_err
+    reason = gate_err or ("%d new HIGH/CRITICAL finding(s)" % len(new_issues) if new_issues else "")
+    return {"ok": ok, "usable": True, "reason": reason, "new": new_issues, "unchanged": unchanged, "base_key": bkey}
+
 def scan(src):
     tmp = tempfile.mkdtemp(prefix="skill-scan-")
     try: return _scan(norm(src), tmp)
     finally: shutil.rmtree(tmp, ignore_errors=True)  # the clone and the raw report are scratch; the kept report is in the state dir
 
 def _scan(src, tmp):
-    target = src; raw = os.path.join(tmp, "report.json")
+    target = src; raw = os.path.join(tmp, "report.json"); commit = None
     m = re.fullmatch(r"(https?://\S+?|git@\S+?|file://.+?)@(\S+)", src)
     if m:  # a pinned ref: scan exactly that ref
         url, ref = m.group(1), m.group(2); target = os.path.join(tmp, "src")
         cmds = [["git", "init", "-q", target], ["git", "-C", target, "fetch", "-q", "--depth", "1", url, ref], ["git", "-C", target, "checkout", "-q", "FETCH_HEAD"]] if re.fullmatch(r"[0-9a-fA-F]{40}", ref) else [["git", "clone", "--depth", "1", "--branch", ref, url, target]]
         if any(subprocess.run(cmd, capture_output=True).returncode for cmd in cmds): print("could not fetch", src); return 1
+        cp = subprocess.run(["git", "-C", target, "rev-parse", "HEAD"], capture_output=True, text=True)
+        if cp.returncode == 0 and re.fullmatch(r"[0-9a-fA-F]{40}", cp.stdout.strip()): commit = cp.stdout.strip()
     p = subprocess.run([BIN, "scan", target, "--no-llm", "--recursive", "--format", "json", "--output", raw], capture_output=True, text=True, timeout=900)
     try: issues = json.load(open(raw))["issues"]
-    except Exception: print("scan failed:", (p.stderr or p.stdout)[-300:]); return 1
+    except Exception: print("scan failed:", CTRL.sub("", (p.stderr or p.stdout)[-300:])); return 1
     out = os.path.join(ST, "skill-scan-reports", hashlib.sha256(src.encode()).hexdigest()[:16] + ".json")  # one report per source, replaced by the next scan
     os.makedirs(os.path.dirname(out), exist_ok=True); shutil.copyfile(raw, out)
     n = lambda s: sum(1 for i in issues if i.get("severity") == s)
-    db = load(); db[src] = {"time": time.time(), "critical": n("CRITICAL"), "high": n("HIGH"), "medium": n("MEDIUM"), "report": out, "acked": False}
-    save(db)
+    rec = {"time": time.time(), "critical": n("CRITICAL"), "high": n("HIGH"), "medium": n("MEDIUM"), "report": out, "report_sha": file_sha(out), "acked": False}
+    if commit: rec["commit"] = commit
+    db = load(); db[src] = rec; save(db)
     docs = lambda s: sum(1 for i in issues if i.get("severity") == s and str((i.get("location") if isinstance(i.get("location"), dict) else {}).get("file", "")).startswith("docs/"))  # prose, shown apart
     print("%s: CRITICAL %d, HIGH %d (%d in docs/), MEDIUM %d (%d in docs/). Report: %s" % (src, n("CRITICAL"), n("HIGH"), docs("HIGH"), n("MEDIUM"), docs("MEDIUM"), out))
+    if is_own(src) and (rec["critical"] or rec["high"]):
+        d = delta(src, rec, db)
+        if d and d.get("usable"): sys.stdout.write(format_delta(d))
     return 0
 
 def ack(src):
@@ -118,12 +264,21 @@ def ack(src):
     db[src]["acked"] = True; save(db); print("recorded"); return 0
 
 def check_src(src):
-    r = load().get(src); me = os.path.abspath(__file__)
+    db = load(); r = db.get(src); me = os.path.abspath(__file__)
     try: t = r["time"]; bad = (r["critical"] or r["high"]) and not r["acked"]; rep = r["report"]; fresh = bool(SHA.search(src)) or time.time() - t <= MAX_AGE
     except Exception: fresh = False  # a broken record counts as no scan
     if not fresh:
         sys.stderr.write("guard-skill-install: %s has no scan from the last 24 h. Run: python3 %s scan %s  (static only, no model call), read the report, tell the owner.\n" % (src, me, src)); return 2
     if bad:
+        if is_own(src):
+            d = delta(src, r, db)
+            if d:
+                if d["ok"]:
+                    sys.stderr.write("guard-skill-install: %s passed by delta against %s (%d unchanged HIGH/CRITICAL, 0 new); still not acked\n" % (src, d["base_key"], d["unchanged"]))
+                    return 0
+                if d.get("usable"):
+                    sys.stderr.write(format_delta(d))
+                sys.stderr.write("guard-skill-install: delta check fell back to full ask: %s\n" % d["reason"])
         sys.stderr.write("guard-skill-install: scan of %s found CRITICAL %d, HIGH %d (report %s). Tell the owner; only after their go in chat run: python3 %s ack %s\n" % (src, r["critical"], r["high"], rep, me, src)); return 2
     return 0
 
